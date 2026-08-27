@@ -22,6 +22,8 @@ public class GroupMember {
     @JoinColumn(name = "user_id")
     private UserEntity user;
 
+    private int position;
+
     private String habit;
 
 

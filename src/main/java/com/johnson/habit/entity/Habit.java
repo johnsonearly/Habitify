@@ -22,12 +22,18 @@ public class Habit {
     private int targetMinutes;
     private int currentStreak;
     private int longestStreak;
+    private int currentDay = 0;
+    private UUID groupId = UUID.randomUUID();
     private boolean isActive;
+    private int currentPhase;
     @ManyToOne
     @JoinColumn(name = "user_id", nullable = false)
     private UserEntity user;
 
     @OneToMany(mappedBy = "habit", cascade = CascadeType.ALL)
     private List<Milestone> milestones;
+
+    @OneToMany
+    private List<CheckIn> checkIns;
 
 }

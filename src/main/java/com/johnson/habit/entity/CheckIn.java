@@ -16,11 +16,7 @@ public class CheckIn {
     @ManyToOne
     @JoinColumn(name = "habit_id", nullable = false)
     private Habit habit;
-    @ManyToOne
-    @JoinColumn(name = "user_id", nullable = false)
-    private UserEntity user;
     private LocalDateTime  checkInDate;
-    private String note;
     private  LocalDateTime createdDate;
 
 }

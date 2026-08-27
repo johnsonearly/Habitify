@@ -13,7 +13,6 @@ import java.util.UUID;
 @Data
 public class GroupTable {
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
     private UUID id;
 
     private String name;
@@ -25,15 +24,14 @@ public class GroupTable {
     private String inviteCode;
 
     @Enumerated(EnumType.STRING)
-    private HabitCategory category;
+    private HabitCategory habitCategory;
 
     @ManyToOne
     @JoinColumn(name = "created_by")
     private UserEntity createdBy;
 
     @OneToMany(mappedBy = "group", cascade = CascadeType.ALL)
-    private List<GroupMember> members = new ArrayList<>();
-
+    private List<GroupMember> members = new ArrayList<>();;
 
     @Column(nullable = false, updatable = false)
     private LocalDateTime createdAt;

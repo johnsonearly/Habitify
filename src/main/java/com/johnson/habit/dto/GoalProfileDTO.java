@@ -1,5 +1,6 @@
 package com.johnson.habit.dto;
 
+import com.johnson.habit.entity.enums.Gender;
 import com.johnson.habit.entity.enums.GoalType;
 import com.johnson.habit.entity.enums.PersonalitySignal;
 import jakarta.persistence.EnumType;
@@ -11,7 +12,6 @@ public class GoalProfileDTO {
     private String rawGoalDescription;
 
 //    private int hoursPerDayAvailable;
-//
-//    @Enumerated(EnumType.STRING)
-//    private PersonalitySignal personalitySignal;
+    private Gender gender;
+    private int age;
 }

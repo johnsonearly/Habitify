@@ -19,10 +19,10 @@ import java.util.Map;
 @RestController
 @RequestMapping("/auth")
 @RequiredArgsConstructor
-//@CrossOrigin(
-//        origins = "http://localhost:5173",
-//        allowCredentials = "true"
-//)
+@CrossOrigin(
+        origins = "http://localhost:5173",
+        allowCredentials = "true"
+)
 public class AuthController {
 
     private final AuthService authService;

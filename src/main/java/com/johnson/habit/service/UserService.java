@@ -8,6 +8,7 @@ public interface UserService {
     SuccessResponse<UserDTO> fetchUserProfileByUserName(String username);
     SuccessResponse<UserEntity> createUser(UserDTO userDTO);
     SuccessResponse<UserEntity> getUserProfileByUsername(String username);
+    SuccessResponse<UserEntity> getMe(String token);
 
 
 }

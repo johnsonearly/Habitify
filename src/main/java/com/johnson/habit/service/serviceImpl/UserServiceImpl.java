@@ -1,5 +1,6 @@
 package com.johnson.habit.service.serviceImpl;
 
+import com.johnson.habit.auth.util.JwtUtil;
 import com.johnson.habit.dto.UserDTO;
 import com.johnson.habit.entity.UserEntity;
 import com.johnson.habit.repository.UserRepository;
@@ -13,7 +14,11 @@ import org.springframework.dao.EmptyResultDataAccessException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.Period;
+
+import static com.johnson.habit.auth.util.JwtUtil.extractUsername;
 
 @Service
 @RequiredArgsConstructor
@@ -22,17 +27,16 @@ public class UserServiceImpl implements UserService {
 
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
-    
 
     public SuccessResponse<UserEntity> getUserProfileByUsername(String username) {
         log.info("Getting user profile by username: {}", username);
         SuccessResponse<UserEntity> response = new SuccessResponse<>();
-        try{
+        try {
             response.setData(userRepository.findByUsername(username));
             response.setMessage("Success");
             response.setStatusCode(200);
 
-        }catch(EmptyResultDataAccessException e){
+        } catch (EmptyResultDataAccessException e) {
             response.setStatusCode(400);
             response.setMessage("Username not found");
             response.setData(null);
@@ -41,6 +45,30 @@ public class UserServiceImpl implements UserService {
         return response;
 
     }
+
+    @Override
+    public SuccessResponse<UserEntity> getMe(String token) {
+        String username = extractUsername(token);
+        username = username.substring(7);
+        SuccessResponse<UserEntity> response = new SuccessResponse<>();
+        try {
+            UserEntity userEntity = userRepository.findByUsername(username);
+            if (userEntity == null) {
+                response.setStatusCode(404);
+                response.setMessage("User not found");
+                return response;
+            }
+            response.setData(userEntity);
+            response.setMessage("Success");
+            response.setStatusCode(200);
+        } catch (RuntimeException e) {
+            log.info("Error fetching user profile by username: {}", e.getMessage());
+            throw new DefaultErrorException("User not found: " + e.getMessage());
+        }
+        return response;
+
+    }
+
     public SuccessResponse<UserDTO> fetchUserProfileByUserName(String username) {
         log.info("Inside fetchUserProfileByUserName - start");
         try {
@@ -51,7 +79,7 @@ public class UserServiceImpl implements UserService {
             }
 
             log.info("Fetching user profile from database for username {}", username);
-            return  getResponse(userEntity);
+            return getResponse(userEntity);
         } catch (Exception e) {
             log.error("Error while fetching user profile from database", e);
             throw new DefaultErrorException(e.getMessage());
@@ -72,15 +100,25 @@ public class UserServiceImpl implements UserService {
     }
 
     public SuccessResponse<UserEntity> createUser(UserDTO userDTO) {
-        try
-        {
+        try {
             log.info("Creating user profile for username {}", userDTO.getUsername());
+            if(userRepository.findByUsername(userDTO.getUsername()) != null){
+
+                SuccessResponse successResponse = new SuccessResponse<>();
+                successResponse.setMessage("Username already exists");
+                successResponse.setStatusCode(99);
+                return successResponse;
+
+            }
             UserEntity userEntity = new UserEntity();
             userEntity.setUsername(userDTO.getUsername());
             userEntity.setEmail(userDTO.getEmail());
             userEntity.setPassword(passwordEncoder.encode(userDTO.getPassword()));
             userEntity.setCreatedAt(LocalDateTime.now());
             userEntity.setAvatarUrl(userDTO.getAvatarUrl());
+            userEntity.setGender(userDTO.getGender());
+            userEntity.setAge(calculateAge(LocalDate.parse(userDTO.getDateOfBirth())));
+            userEntity.setName(userDTO.getFirstName() + " " + userDTO.getLastName());
 
             SuccessResponse<UserEntity> successResponse = new SuccessResponse<>();
             successResponse.setData(userEntity);
@@ -90,14 +128,20 @@ public class UserServiceImpl implements UserService {
 
             return successResponse;
 
-        }  catch (Exception e){
+        } catch (Exception e) {
             log.error("Error while creating user profile for username {}", userDTO.getUsername());
             log.error(e.getMessage());
             throw new DefaultErrorException(e.getMessage());
         }
 
+
     }
 
+    private int calculateAge(LocalDate dateOfBirth) {
+        LocalDate today = LocalDate.now();
+
+        return Period.between(dateOfBirth, today).getYears();
 
 
+    }
 }
