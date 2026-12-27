@@ -1,0 +1,4 @@
+# Only what the build needs. This also keeps private files out of the image.
+*
+!pom.xml
+!src

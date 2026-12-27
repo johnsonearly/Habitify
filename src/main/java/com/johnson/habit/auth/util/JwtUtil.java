@@ -5,17 +5,27 @@ import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.SignatureAlgorithm;
 import io.jsonwebtoken.security.Keys;
 
-import javax.crypto.SecretKey;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
+
 import java.nio.charset.StandardCharsets;
 import java.security.Key;
 import java.util.Date;
 import java.util.UUID;
 import java.util.function.Function;
 
+@Component
 public class JwtUtil {
 
-    private static final String SECRET = "mysecretkeymysecretkeymysecretkey";
-    private static final Key key = Keys.hmacShaKeyFor(SECRET.getBytes());
+    private static Key key;
+
+    /** The only instance: hands the configured secret to the static methods below. */
+    public JwtUtil(@Value("${jwt.secret}") String secret) {
+        if (secret.getBytes(StandardCharsets.UTF_8).length < 32) {
+            throw new IllegalStateException("Set JWT_SECRET to at least 32 random characters (see .env.example)");
+        }
+        key = Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
+    }
 
     public static String generateToken(String username) {
         return Jwts.builder()

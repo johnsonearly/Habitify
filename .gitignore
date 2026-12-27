@@ -33,5 +33,7 @@ build/
 .vscode/
 
 ### Private values ###
-secrets.properties
+.env
+.env.*
+!.env.example
 secrets.properties.example

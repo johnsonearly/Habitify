@@ -246,7 +246,8 @@ public class AIHabitGenerationServiceImpl implements AIHabitGenerationService {
             Map<String, Object> requestBody = Map.of("contents", List.of(content));
 
             return webClient.post()
-                    .uri(apiUrl + "?key=" + apiKey)
+                    .uri(apiUrl)
+                    .header("x-goog-api-key", apiKey) // not in the address, which ends up in logs
                     .header("Content-Type", "application/json")
                     .bodyValue(requestBody)
                     .retrieve()

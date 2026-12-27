@@ -89,7 +89,7 @@ public class SecurityConfig {
                         UsernamePasswordAuthenticationFilter.class
                 );
 
-        // 7. Google sign-in, once a client id is configured (see secrets.properties.example)
+        // 7. Google sign-in, once a client id is configured (see .env.example)
         if (registrations.getIfAvailable() != null) {
             http.oauth2Login(google -> google
                     .successHandler(googleSignIn)
