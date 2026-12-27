@@ -366,6 +366,12 @@ class HabitApiTests {
     }
 
     @Test
+    void anyoneCanPing() throws Exception {
+        mvc.perform(get("/ping")).andExpect(status().isOk()).andExpect(content().string("pong"));
+        mvc.perform(head("/ping")).andExpect(status().isOk());
+    }
+
+    @Test
     void everythingNeedsAToken() throws Exception {
         mvc.perform(get(HABIT + "/my-active-habit")).andExpect(status().isUnauthorized());
         mvc.perform(get(GROUP + "/mine")).andExpect(status().isUnauthorized());

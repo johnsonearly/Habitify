@@ -73,6 +73,9 @@ public class SecurityConfig {
                                 jakarta.servlet.DispatcherType.ERROR
                         ).permitAll()
 
+                        // Uptime checks
+                        .requestMatchers("/ping").permitAll()
+
                         // Authentication endpoints
                         .requestMatchers(
                                 "/auth/**",
