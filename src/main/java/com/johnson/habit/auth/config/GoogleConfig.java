@@ -14,8 +14,12 @@ import org.springframework.security.oauth2.client.registration.InMemoryClientReg
 public class GoogleConfig {
     @Bean
     public ClientRegistrationRepository clientRegistrationRepository(@Value("${google.client-id}") String id,
-                                                                     @Value("${google.client-secret}") String secret) {
+                                                                     @Value("${google.client-secret}") String secret,
+                                                                     @Value("${app.api-url:}") String apiUrl) {
+        // Google must send people back to the site they left from, or the cookie from the start is missing.
+        String api = apiUrl.isBlank() ? "{baseUrl}" : apiUrl.trim().replaceAll("/+$", "");
         return new InMemoryClientRegistrationRepository(CommonOAuth2Provider.GOOGLE.getBuilder("google")
-                .clientId(id.trim()).clientSecret(secret.trim()).build());
+                .clientId(id.trim()).clientSecret(secret.trim())
+                .redirectUri(api + "/login/oauth2/code/{registrationId}").build());
     }
 }
