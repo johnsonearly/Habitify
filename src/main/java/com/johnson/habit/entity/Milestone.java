@@ -3,6 +3,8 @@ package com.johnson.habit.entity;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.persistence.*;
 import lombok.Data;
+import lombok.EqualsAndHashCode;
+import lombok.ToString;
 import java.time.LocalDateTime;
 import java.util.UUID;
 
@@ -17,9 +19,11 @@ public class Milestone {
     @ManyToOne
     @JoinColumn(name = "habit_id", nullable = false)
     @JsonIgnore
+    @EqualsAndHashCode.Exclude
+    @ToString.Exclude
     private Habit habit;
     private String title;
-    @Lob
+    @Column(columnDefinition = "text")  // drafted descriptions run past 255 characters
     private String description;      // e.g. "Read 5 pages daily"
     private int dailyTarget;         // e.g. 5 pages, 20 mins, 1 video
     private String targetUnit;

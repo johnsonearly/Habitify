@@ -1,13 +1,22 @@
 package com.johnson.habit.auth.config;
 
+import com.johnson.habit.auth.google.GoogleSignIn;
+import com.johnson.habit.auth.util.ClientDate;
 import com.johnson.habit.auth.util.JwtFilter;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.oauth2.client.OAuth2AuthorizedClient;
+import org.springframework.security.oauth2.client.registration.ClientRegistrationRepository;
+import org.springframework.security.oauth2.client.web.OAuth2AuthorizedClientRepository;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import org.springframework.web.cors.CorsConfiguration;
@@ -23,12 +32,15 @@ public class SecurityConfig {
     @Bean
     public SecurityFilterChain filterChain(
             HttpSecurity http,
-            JwtFilter jwtFilter
+            JwtFilter jwtFilter,
+            GoogleSignIn googleSignIn,
+            ObjectProvider<ClientRegistrationRepository> registrations,
+            CorsConfigurationSource corsConfigurationSource
     ) throws Exception {
 
         http
                 // 1. Enable CORS
-                .cors(cors -> cors.configurationSource(corsConfigurationSource()))
+                .cors(cors -> cors.configurationSource(corsConfigurationSource))
 
                 // 2. Disable CSRF for stateless APIs
                 .csrf(csrf -> csrf.disable())
@@ -77,18 +89,26 @@ public class SecurityConfig {
                         UsernamePasswordAuthenticationFilter.class
                 );
 
+        // 7. Google sign-in, once a client id is configured (see secrets.properties.example)
+        if (registrations.getIfAvailable() != null) {
+            http.oauth2Login(google -> google
+                    .successHandler(googleSignIn)
+                    .failureHandler(googleSignIn)
+                    .authorizedClientRepository(new KeepNothing()));
+        }
+
         return http.build();
     }
 
 
     @Bean
-    public CorsConfigurationSource corsConfigurationSource() {
+    public CorsConfigurationSource corsConfigurationSource(@Value("${app.frontend-url}") String frontendUrl) {
 
         CorsConfiguration configuration = new CorsConfiguration();
 
         // Your Vite frontend
         configuration.setAllowedOrigins(
-                List.of("http://localhost:5173")
+                List.of(frontendUrl)
         );
 
         configuration.setAllowedMethods(
@@ -105,7 +125,8 @@ public class SecurityConfig {
         configuration.setAllowedHeaders(
                 List.of(
                         "Authorization",
-                        "Content-Type"
+                        "Content-Type",
+                        ClientDate.TIMEZONE_HEADER
                 )
         );
 
@@ -118,5 +139,21 @@ public class SecurityConfig {
         source.registerCorsConfiguration("/**", configuration);
 
         return source;
+    }
+
+    /** We only ask Google who someone is, so its access tokens are dropped instead of kept in memory. */
+    private static final class KeepNothing implements OAuth2AuthorizedClientRepository {
+        @Override
+        public <T extends OAuth2AuthorizedClient> T loadAuthorizedClient(String id, Authentication who, HttpServletRequest request) {
+            return null;
+        }
+
+        @Override
+        public void saveAuthorizedClient(OAuth2AuthorizedClient client, Authentication who, HttpServletRequest request, HttpServletResponse response) {
+        }
+
+        @Override
+        public void removeAuthorizedClient(String id, Authentication who, HttpServletRequest request, HttpServletResponse response) {
+        }
     }
 }

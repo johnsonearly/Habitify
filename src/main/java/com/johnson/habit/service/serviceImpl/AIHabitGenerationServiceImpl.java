@@ -3,16 +3,15 @@ package com.johnson.habit.service.serviceImpl;
 import com.johnson.habit.auth.util.JwtUtil;
 import com.johnson.habit.dto.GoalProfileDTO;
 import com.johnson.habit.dto.HabitDTO;
-import com.johnson.habit.dto.MileStoneDTO;
+import com.johnson.habit.dto.habit.HabitPlanRequest;
 import com.johnson.habit.entity.Habit;
 import com.johnson.habit.entity.Milestone;
 import com.johnson.habit.entity.UserEntity;
 import com.johnson.habit.entity.enums.HabitCategory;
-import com.johnson.habit.repository.HabitRepository;
 import com.johnson.habit.response.SuccessResponse;
 import com.johnson.habit.response.exception.DefaultErrorException;
 import com.johnson.habit.service.AIHabitGenerationService;
-import com.johnson.habit.service.GroupTableService;
+import com.johnson.habit.service.HabitService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -23,8 +22,8 @@ import reactor.core.publisher.Mono;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.LocalDate;
 import java.util.*;
-import java.util.stream.Collectors;
 
 @Service
 @Slf4j
@@ -32,10 +31,9 @@ import java.util.stream.Collectors;
 public class AIHabitGenerationServiceImpl implements AIHabitGenerationService {
 
     private final WebClient webClient;
-    private final HabitRepository habitRepository;
     private final ObjectMapper objectMapper;
     private final UserServiceImpl userService;
-    private final GroupTableService groupTableService;
+    private final HabitService habitService;
 
     @Value("${gemini.api.key}")
     private String apiKey;
@@ -46,7 +44,8 @@ public class AIHabitGenerationServiceImpl implements AIHabitGenerationService {
     @Override
     public SuccessResponse<HabitDTO> generateHabitForUser(
             String authHeader,
-            GoalProfileDTO profile) {
+            GoalProfileDTO profile,
+            LocalDate today) {
 
         try {
             if (authHeader == null || !authHeader.startsWith("Bearer ")) {
@@ -69,7 +68,7 @@ public class AIHabitGenerationServiceImpl implements AIHabitGenerationService {
 
             String response = callGeminiAPI(prompt);
 
-            HabitDTO habitDTO = parseAndSaveHabit(user, response);
+            HabitDTO habitDTO = parseAndSaveHabit(user, response, profile.getPlan(), today);
 
             SuccessResponse<HabitDTO> successResponse = new SuccessResponse<>();
             successResponse.setStatusCode(200);
@@ -98,9 +97,9 @@ public class AIHabitGenerationServiceImpl implements AIHabitGenerationService {
 
         USER PROFILE
         Goal: %s
-        Age: %d
+        Age: %s
         Gender: %s
-
+        %s
         PLANNING REQUIREMENTS
         1. Create exactly ONE main habit that directly supports the user's goal.
         2. Create exactly 4 progressive milestones.
@@ -219,9 +218,25 @@ public class AIHabitGenerationServiceImpl implements AIHabitGenerationService {
         Generate the plan now.
         """.formatted(
                 profile.getRawGoalDescription(),
-                user.getAge(),
-                user.getGender()
+                user.getAge() > 0 ? user.getAge() : "not given", // Google doesn't tell us
+                user.getGender() == null ? "not given" : user.getGender(),
+                describePlan(profile.getPlan())
         );
+    }
+
+    /** What the user already decided, so the stages build up to it instead of replacing it. */
+    private String describePlan(HabitPlanRequest plan) {
+        if (plan == null) return "";
+        String days = plan.getScheduledDays().stream().sorted().map(Enum::name)
+                .collect(java.util.stream.Collectors.joining(", "));
+        String amount = plan.getTargetMinutes() > 0
+                ? "They want to reach %d minutes per session: use minutes, start below that and end at it."
+                        .formatted(plan.getTargetMinutes())
+                : "They did not set an amount.";
+        return """
+        The user already chose the habit "%s" on these days: %s. %s
+        Do not change the habit or the days; only design the stages. A stage's days count completed sessions.
+        """.formatted(plan.getTitle(), days, amount);
     }
 
     private String callGeminiAPI(String prompt) {
@@ -282,7 +297,7 @@ public class AIHabitGenerationServiceImpl implements AIHabitGenerationService {
     }
 
 
-    private HabitDTO parseAndSaveHabit(UserEntity user, String jsonResponse) {
+    private HabitDTO parseAndSaveHabit(UserEntity user, String jsonResponse, HabitPlanRequest plan, LocalDate today) {
         try {
             String clean = jsonResponse
                     .replace("```json", "")
@@ -300,7 +315,6 @@ public class AIHabitGenerationServiceImpl implements AIHabitGenerationService {
             }
 
             Habit habit = new Habit();
-            habit.setUser(user);
             habit.setTitle(node.get("habitTitle").asText());
             habit.setDescription(node.get("habitDescription").asText());
             String categoryValue = node.get("category").asText().trim().toUpperCase();
@@ -355,9 +369,8 @@ public class AIHabitGenerationServiceImpl implements AIHabitGenerationService {
 
             habit.setMilestones(milestones);
 
-            groupTableService.findGroupByHabitCategory(habit, user);
-
-            return createHabitDTO(habit);
+            // The user's own choices (title, days, cue, squad or not) win over the drafted ones.
+            return habitService.saveGeneratedHabit(user.getUsername(), habit, plan, today);
 
         } catch (Exception e) {
             log.error("Habit generation failed. Gemini response: {}", jsonResponse, e);
@@ -367,45 +380,4 @@ public class AIHabitGenerationServiceImpl implements AIHabitGenerationService {
             );
         }
     }
-
-    private HabitDTO createHabitDTO(Habit habit) {
-        HabitDTO habitDTO = new HabitDTO();
-
-        habitDTO.setTitle(habit.getTitle());
-        habitDTO.setDescription(habit.getDescription());
-        habitDTO.setGroupId(String.valueOf(habit.getGroupId()));
-
-        List<MileStoneDTO> milestoneDTOList = habit.getMilestones()
-                .stream()
-                .sorted(Comparator.comparing(Milestone::getPhase))
-                .map(milestone -> {
-                    MileStoneDTO dto = new MileStoneDTO();
-
-                    dto.setTitle(milestone.getTitle());
-                    dto.setDescription(milestone.getDescription());
-                    dto.setPhase(milestone.getPhase());
-
-                    return dto;
-                })
-                .toList();
-
-        habitDTO.setMilestones(milestoneDTOList);
-
-        // Find the currently active milestone
-        habit.getMilestones()
-                .stream()
-                .filter(Milestone::isActive)
-                .findFirst()
-                .ifPresent(activeMilestone -> {
-                    habitDTO.setMilestoneTitle(activeMilestone.getTitle());
-                    habitDTO.setPhase(String.valueOf(activeMilestone.getPhase()));
-                    habitDTO.setTarget(String.valueOf(activeMilestone.getDailyTarget()));
-                });
-
-        habitDTO.setStreak(habit.getCurrentStreak());
-        habitDTO.setTotalDays(habit.getTargetDays());
-
-        return habitDTO;
-    }
 }
-

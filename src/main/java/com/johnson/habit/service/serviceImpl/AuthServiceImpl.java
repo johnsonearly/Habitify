@@ -1,6 +1,8 @@
 package com.johnson.habit.service.serviceImpl;
 import com.johnson.habit.dto.LoginRequestDTO;
 import com.johnson.habit.dto.UserDTO;
+import com.johnson.habit.response.SuccessResponse;
+import com.johnson.habit.response.exception.ApiException;
 import com.johnson.habit.response.exception.DefaultErrorException;
 import com.johnson.habit.service.AuthService;
 import com.johnson.habit.service.UserService;
@@ -17,6 +19,8 @@ import org.springframework.stereotype.Service;
 
 import java.util.Map;
 
+import static com.johnson.habit.auth.util.CookieUtil.REFRESH_COOKIE;
+import static com.johnson.habit.auth.util.CookieUtil.clearConnectCookie;
 import static com.johnson.habit.auth.util.CookieUtil.createCleanCookie;
 import static com.johnson.habit.auth.util.CookieUtil.createRefreshTokenCookie;
 import static com.johnson.habit.auth.util.JwtUtil.*;
@@ -33,13 +37,11 @@ public class AuthServiceImpl implements AuthService {
     public ResponseEntity<?> login(LoginRequestDTO loginRequest) {
         try {
             log.info("[AuthService] Processing login request for user: {}", loginRequest.getUsername());
-            UserDTO user = userService.fetchUserProfileByUserName(loginRequest.getUsername()).getData();
+            SuccessResponse<UserDTO> found = userService.fetchUserProfileByUserName(loginRequest.getUsername());
+            UserDTO user = found == null ? null : found.getData();
 
-            if (user == null) {
-                return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("message", "User not found"));
-            }
-
-            if (!passwordEncoder.matches(loginRequest.getPassword(), user.getPassword())) {
+            // Same answer either way, so this can't be used to find out which usernames exist
+            if (user == null || !passwordEncoder.matches(loginRequest.getPassword(), user.getPassword())) {
                 return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("message", "Invalid credentials"));
             }
 
@@ -84,6 +86,8 @@ public class AuthServiceImpl implements AuthService {
                             "message", "User registered successfully",
                             "accessToken", accessToken
                     ));
+        } catch (ApiException e) {
+            throw e;
         } catch (Exception e) {
             log.error("[AuthService] Critical exception encountered during registration sequence", e);
             throw new DefaultErrorException(e.getLocalizedMessage());
@@ -94,10 +98,10 @@ public class AuthServiceImpl implements AuthService {
     public ResponseEntity<?> refreshAccessToken(HttpServletRequest request) {
         String refreshToken = null;
 
-        // 1. Extract the cookie named 'refresh_token' out of the request stream
+        // 1. Extract the cookie named by REFRESH_COOKIE out of the request stream
         if (request.getCookies() != null) {
             for (Cookie cookie : request.getCookies()) {
-                if ("refresh_token".equals(cookie.getName())) {
+                if (REFRESH_COOKIE.equals(cookie.getName())) {
                     refreshToken = cookie.getValue();
                     break;
                 }
@@ -139,7 +143,7 @@ public class AuthServiceImpl implements AuthService {
         ResponseCookie cleanCookie = createCleanCookie();
 
         return ResponseEntity.ok()
-                .header(HttpHeaders.SET_COOKIE, cleanCookie.toString())
+                .header(HttpHeaders.SET_COOKIE, cleanCookie.toString(), clearConnectCookie().toString())
                 .body(Map.of("message", "Logged out successfully."));
     }
 }

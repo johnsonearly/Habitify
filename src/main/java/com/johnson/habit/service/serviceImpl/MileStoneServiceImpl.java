@@ -24,8 +24,8 @@ public class MileStoneServiceImpl implements MileStoneService {
          return response;
     }
 
-    public SuccessResponse<Milestone> getMilestoneById(UUID id) {
-        Optional<Milestone> milestone = milestoneRepository.findById(id);
+    public SuccessResponse<Milestone> getMilestoneById(String username, UUID id) {
+        Optional<Milestone> milestone = milestoneRepository.findByIdAndHabitUserUsername(id, username);
         SuccessResponse<Milestone> response = new SuccessResponse<>();
         response.setData(null);
         response.setMessage("Milestone can't be found");
@@ -37,12 +37,15 @@ public class MileStoneServiceImpl implements MileStoneService {
         return response;
     }
 
-    public SuccessResponse<Milestone> updateMilestone(Milestone milestone) {
-        Optional<Milestone> milestoneOptional = milestoneRepository.findById(milestone.getId());
+    public SuccessResponse<Milestone> updateMilestone(String username, Milestone milestone) {
+        Optional<Milestone> milestoneOptional = milestoneRepository.findByIdAndHabitUserUsername(milestone.getId(), username);
         SuccessResponse<Milestone> response = new SuccessResponse<>();
         response.setData(null);
         response.setMessage("Milestone cant be found");
         if(milestoneOptional.isPresent()) {
+            // The request body never carries the habit or creation date; keep the stored ones
+            milestone.setHabit(milestoneOptional.get().getHabit());
+            milestone.setCreatedAt(milestoneOptional.get().getCreatedAt());
             milestoneRepository.save(milestone);
             response.setData(milestoneOptional.get());
             response.setMessage("Milestone updated successfully");

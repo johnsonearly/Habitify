@@ -1,0 +1,632 @@
+package com.johnson.habit;
+
+import com.johnson.habit.auth.util.ClientDate;
+import com.johnson.habit.dto.HabitDTO;
+import com.johnson.habit.dto.habit.CheckInRequest;
+import com.johnson.habit.dto.habit.HabitPlanRequest;
+import com.johnson.habit.dto.habit.RescheduleRequest;
+import com.johnson.habit.dto.habit.SkipRequest;
+import com.johnson.habit.entity.Habit;
+import com.johnson.habit.entity.Milestone;
+import com.johnson.habit.entity.enums.MissReason;
+import com.johnson.habit.repository.UserRepository;
+import com.johnson.habit.response.exception.ApiException;
+import com.johnson.habit.service.HabitService;
+import com.sun.net.httpserver.HttpServer;
+import jakarta.servlet.http.Cookie;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.time.DayOfWeek;
+import java.time.LocalDate;
+import java.util.*;
+import java.util.concurrent.*;
+
+import static org.hamcrest.Matchers.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+/** Drives the real HTTP endpoints, security filter included, against an in-memory database. */
+@SpringBootTest
+@AutoConfigureMockMvc
+class HabitApiTests {
+    private static final String HABIT = "/api/v1/habit";
+    private static final String GROUP = "/api/v1/group";
+    private static final LocalDate MON = LocalDate.of(2026, 6, 1);
+    private static final String ALL_DAYS =
+            "[\"MONDAY\",\"TUESDAY\",\"WEDNESDAY\",\"THURSDAY\",\"FRIDAY\",\"SATURDAY\",\"SUNDAY\"]";
+
+    @Autowired MockMvc mvc;
+    @Autowired ObjectMapper json;
+    @Autowired HabitService habits;
+    @Autowired UserRepository users;
+
+    private String ada;     // access tokens
+    private String ben;
+    private String adaName;
+
+    @DynamicPropertySource
+    static void fakeGemini(DynamicPropertyRegistry registry) throws IOException {
+        String description = "Read quietly somewhere comfortable. ".repeat(12); // longer than 255 characters
+        StringJoiner stages = new StringJoiner(",");
+        int[][] ranges = {{1, 14, 10}, {15, 30, 15}, {31, 60, 20}, {61, 90, 30}};
+        for (int[] r : ranges) {
+            stages.add("""
+                    {"title":"Stage from %d","description":"%s","startDay":%d,"endDay":%d,"dailyTarget":%d,"targetUnit":"minutes"}
+                    """.formatted(r[0], description, r[0], r[1], r[2]).trim());
+        }
+        String habit = "{\"habitTitle\":\"Drafted title\",\"habitDescription\":\"Read a little.\",\"category\":\"LEARNING_EDUCATION\",\"milestones\":[" + stages + "]}";
+        byte[] body = new ObjectMapper().writeValueAsBytes(
+                Map.of("candidates", List.of(Map.of("content", Map.of("parts", List.of(Map.of("text", habit)))))));
+        HttpServer server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
+        server.createContext("/", exchange -> {
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        registry.add("gemini.api.url", () -> "http://localhost:" + server.getAddress().getPort() + "/");
+    }
+
+    @BeforeEach
+    void signUpTwoPeople() throws Exception {
+        String run = UUID.randomUUID().toString().substring(0, 8);
+        adaName = "ada" + run;
+        ada = signUp(adaName, "Ada");
+        ben = signUp("ben" + run, "Ben");
+    }
+
+    // ---- creating, reading, updating
+
+    @Test
+    void createsAHabitWithItsPlanAndNoSquad() throws Exception {
+        call(ada, post(HABIT + "/create-habit"), plan("Read", ALL_DAYS, """
+                ,"targetMinutes":20,"preferredTime":"MORNING","cue":" finish breakfast ","location":"at home",
+                "backupPlan":"read one page","category":"LEARNING_EDUCATION"
+                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.habitId").isNotEmpty())
+                .andExpect(jsonPath("$.data.title").value("Read"))
+                .andExpect(jsonPath("$.data.cue").value("finish breakfast"))
+                .andExpect(jsonPath("$.data.targetMinutes").value(20))
+                .andExpect(jsonPath("$.data.scheduledDays", hasSize(7)))
+                .andExpect(jsonPath("$.data.plannedToday").value(true))
+                .andExpect(jsonPath("$.data.groupId").isEmpty());
+        call(ada, get(HABIT + "/my-active-habit"), null).andExpect(jsonPath("$.data", hasSize(1)));
+        call(ada, get(GROUP + "/mine"), null).andExpect(jsonPath("$.data", empty()));
+    }
+
+    @Test
+    void rejectsPlansWithoutAnActionOrDays() throws Exception {
+        call(ada, post(HABIT + "/create-habit"), plan("  ", ALL_DAYS, "")).andExpect(status().isBadRequest());
+        call(ada, post(HABIT + "/create-habit"), plan("Read", "[]", "")).andExpect(status().isBadRequest());
+        call(ada, post(HABIT + "/create-habit"), plan("Read", "[\"FUNDAY\"]", "")).andExpect(status().isBadRequest());
+        call(ada, post(HABIT + "/create-habit"), plan("Read", ALL_DAYS, ",\"targetMinutes\":-5")).andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void updatesAreSaved() throws Exception {
+        String id = create(ada, "Read", "");
+        call(ada, put(HABIT + "/update-habit/" + id), plan("Read fiction", ALL_DAYS, ",\"targetMinutes\":10,\"cue\":\"get home\""))
+                .andExpect(status().isOk());
+        call(ada, get(HABIT + "/get-habit/" + id), null)
+                .andExpect(jsonPath("$.data.title").value("Read fiction"))
+                .andExpect(jsonPath("$.data.targetMinutes").value(10))
+                .andExpect(jsonPath("$.data.cue").value("get home"));
+    }
+
+    @Test
+    void stoppingAHabitHidesItButKeepsItsProgress() throws Exception {
+        String id = create(ada, "Read", "");
+        checkIn(ada, id).andExpect(status().isOk());
+        call(ada, put(HABIT + "/" + id + "/archive"), null).andExpect(status().isOk());
+        call(ada, get(HABIT + "/my-active-habit"), null).andExpect(jsonPath("$.data", empty()));
+        call(ada, get(HABIT + "/stats"), null)
+                .andExpect(jsonPath("$.data.activeHabits").value(0))
+                .andExpect(jsonPath("$.data.last7Days.completed").value(1));
+        checkIn(ada, id).andExpect(status().isConflict());
+    }
+
+    // ---- check-ins
+
+    @Test
+    void aCheckInIsSavedOnceAndRewardedOnce() throws Exception {
+        String id = create(ada, "Read", "");
+        checkIn(ada, id).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.completedToday").value(true))
+                .andExpect(jsonPath("$.data.streak").value(1));
+        checkIn(ada, id).andExpect(status().isConflict());
+        call(ada, get("/api/v1/user/profile"), null)
+                .andExpect(jsonPath("$.data.xp").value(10))
+                .andExpect(jsonPath("$.data.totalPoints").value(5));
+        call(ada, get(HABIT + "/stats"), null)
+                .andExpect(jsonPath("$.data.plannedToday").value(1))
+                .andExpect(jsonPath("$.data.checkedInToday").value(1));
+    }
+
+    @Test
+    void simultaneousCheckInsRecordOnce() throws Exception {
+        String id = create(ada, "Read", "");
+        try (ExecutorService pool = Executors.newFixedThreadPool(6)) {
+            List<Callable<Integer>> taps = Collections.nCopies(6,
+                    () -> checkIn(ada, id).andReturn().getResponse().getStatus());
+            List<Integer> results = new ArrayList<>();
+            for (Future<Integer> f : pool.invokeAll(taps)) results.add(f.get());
+            assertEquals(1, Collections.frequency(results, 200), results.toString());
+            assertEquals(5, Collections.frequency(results, 409), results.toString());
+        }
+        assertEquals(10, users.findByUsername(adaName).getXp());
+    }
+
+    @Test
+    void theSmallVersionIsRecordedAsThatAndCanStillBecomeAFullSession() throws Exception {
+        String id = create(ada, "Read", ",\"minimumAction\":\"read one page\"");
+        String small = "{\"habitId\":\"" + id + "\",\"minimum\":true}";
+        call(ada, post(HABIT + "/check-in"), small).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.completedToday").value(false))
+                .andExpect(jsonPath("$.data.todayStatus").value("MINIMUM"))
+                .andExpect(jsonPath("$.data.last7Days.completed").value(0))
+                .andExpect(jsonPath("$.data.last7Days.minimum").value(1));
+        call(ada, post(HABIT + "/check-in"), small).andExpect(status().isConflict());
+        call(ada, get("/api/v1/user/profile"), null).andExpect(jsonPath("$.data.xp").value(5));
+
+        // Upgrading adds only the difference, so the day is worth the same as any full session.
+        checkIn(ada, id).andExpect(status().isOk()).andExpect(jsonPath("$.data.completedToday").value(true))
+                .andExpect(jsonPath("$.data.last7Days.minimum").value(0));
+        call(ada, get("/api/v1/user/profile"), null).andExpect(jsonPath("$.data.xp").value(10))
+                .andExpect(jsonPath("$.data.totalPoints").value(5));
+        call(ada, post(HABIT + "/check-in"), small).andExpect(status().isConflict());
+        assertEquals(1, users.findByUsername(adaName).getCheckins());
+    }
+
+    @Test
+    void aTimeDecidesThePartOfTheDayAndRemindersNeedOne() throws Exception {
+        call(ada, post(HABIT + "/create-habit"), plan("Read", ALL_DAYS, ",\"plannedAt\":\"19:30\",\"reminderMinutesBefore\":10,\"description\":\"Finish a book\""))
+                .andExpect(jsonPath("$.data.plannedAt").value("19:30"))
+                .andExpect(jsonPath("$.data.preferredTime").value("EVENING"))
+                .andExpect(jsonPath("$.data.reminderMinutesBefore").value(10))
+                .andExpect(jsonPath("$.data.description").value("Finish a book"));
+        call(ada, post(HABIT + "/create-habit"), plan("Read", ALL_DAYS, ",\"reminderMinutesBefore\":10")).andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void pausingAndResuming() throws Exception {
+        String id = create(ada, "Read", "");
+        call(ada, put(HABIT + "/" + id + "/pause"), null).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.paused").value(true)).andExpect(jsonPath("$.data.plannedToday").value(false));
+        call(ada, put(HABIT + "/" + id + "/pause"), null).andExpect(status().isConflict());
+        checkIn(ada, id).andExpect(status().isBadRequest());
+        call(ada, put(HABIT + "/" + id + "/resume"), null).andExpect(jsonPath("$.data.plannedToday").value(true));
+        checkIn(ada, id).andExpect(status().isOk());
+    }
+
+    @Test
+    void deletingErasesTheHabitItsHistoryAndReactionsButNotThePoints() throws Exception {
+        String id = create(ada, "Read", "");
+        String bens = create(ben, "Run", "");
+        JsonNode squad = data(call(ada, post(GROUP + "/join"), join(id, "INVITE", null))).get(0);
+        call(ben, post(GROUP + "/join"), join(bens, "CODE", squad.get("inviteCode").asString())).andExpect(status().isOk());
+        checkIn(ada, id).andExpect(status().isOk());
+        String activity = data(call(ben, get(GROUP + "/mine"), null)).get(0).get("activity").get(0).get("id").asString();
+        call(ben, put(GROUP + "/" + squad.get("id").asString() + "/cheer"), "{\"activityId\":\"" + activity + "\",\"cheer\":\"PROUD\"}")
+                .andExpect(status().isOk());
+
+        call(ben, delete(HABIT + "/" + id), null).andExpect(status().isNotFound());
+        call(ada, delete(HABIT + "/" + id), null).andExpect(status().isOk());
+        call(ada, get(HABIT + "/get-habit/" + id), null).andExpect(status().isNotFound());
+        call(ada, get(GROUP + "/mine"), null).andExpect(jsonPath("$.data", empty()));
+        call(ada, get("/api/v1/user/profile"), null).andExpect(jsonPath("$.data.totalPoints").value(5));
+    }
+
+    @Test
+    void aSkippedDayCanStillBeDoneLater() throws Exception {
+        String id = create(ada, "Read", "");
+        String today = LocalDate.now().toString();
+        call(ada, post(HABIT + "/" + id + "/skip"), "{\"date\":\"" + today + "\",\"reason\":\"NO_TIME\"}")
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.todayStatus").value("SKIPPED"));
+        call(ada, post(HABIT + "/" + id + "/skip"), "{\"date\":\"" + today + "\"}").andExpect(status().isConflict());
+        checkIn(ada, id).andExpect(status().isOk()).andExpect(jsonPath("$.data.last7Days.skipped").value(0));
+    }
+
+    @Test
+    void rejectsMalformedRequests() throws Exception {
+        String id = create(ada, "Read", "");
+        call(ada, post(HABIT + "/check-in"), "{}").andExpect(status().isBadRequest());
+        call(ada, post(HABIT + "/check-in"), "{\"habitId\":\"nope\"}").andExpect(status().isBadRequest());
+        call(ada, post(HABIT + "/" + id + "/skip"), "{\"date\":\"" + LocalDate.now().plusDays(1) + "\"}")
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void todayFollowsTheUsersTimeZone() throws Exception {
+        String id = create(ada, "Read", "");
+        // These two zones are 26 hours apart, so they never share a date.
+        LocalDate ahead = LocalDate.now(java.time.ZoneId.of("Pacific/Kiritimati"));
+        mvc.perform(post(HABIT + "/check-in").header("Authorization", "Bearer " + ada)
+                        .header(ClientDate.TIMEZONE_HEADER, "Pacific/Kiritimati")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"habitId\":\"" + id + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.lastSevenDays[6].date").value(ahead.toString()));
+        mvc.perform(get(HABIT + "/get-habit/" + id).header("Authorization", "Bearer " + ada)
+                        .header(ClientDate.TIMEZONE_HEADER, "Etc/GMT+12"))
+                .andExpect(jsonPath("$.data.completedToday").value(false));
+    }
+
+    // ---- missed days (dates are passed to the service directly, so days can go by)
+
+    @Test
+    void aMissedDayCanBeMovedToAFreeDayAndDoneThere() {
+        UUID id = habits.createHabit(adaName, mondayWednesday(), MON).getData().getHabitId();
+        LocalDate tuesday = MON.plusDays(1);
+
+        HabitDTO before = habits.getHabit(adaName, id, tuesday).getData();
+        assertEquals(MON, before.getMissedDate());
+        assertTrue(before.getRescheduleOptions().contains(tuesday));
+
+        HabitDTO moved = habits.reschedule(adaName, id, move(MON, tuesday), tuesday).getData();
+        assertNull(moved.getMissedDate());
+        assertTrue(moved.isPlannedToday());
+        assertEquals(0, moved.getLast7Days().getPlanned());
+
+        HabitDTO done = habits.checkInToHabit(adaName, checkInRequest(id), tuesday).getData();
+        assertEquals(1, done.getLast7Days().getPlanned());
+        assertEquals(1, done.getLast7Days().getCompleted());
+    }
+
+    @Test
+    void sessionsOnlyMoveToFreeDaysWithinAWeek() {
+        UUID id = habits.createHabit(adaName, mondayWednesday(), MON).getData().getHabitId();
+        LocalDate tuesday = MON.plusDays(1);
+        for (LocalDate to : List.of(MON.plusDays(2), MON, tuesday.plusDays(7))) {
+            ApiException e = assertThrows(ApiException.class, () -> habits.reschedule(adaName, id, move(MON, to), tuesday));
+            assertEquals(HttpStatus.BAD_REQUEST, e.getStatus());
+        }
+    }
+
+    @Test
+    void sayingWhyADayWasMissedDoesNotTouchTheSchedule() {
+        UUID id = habits.createHabit(adaName, mondayWednesday(), MON).getData().getHabitId();
+        SkipRequest skip = new SkipRequest();
+        skip.setDate(MON);
+        skip.setReason(MissReason.FORGOT);
+        HabitDTO after = habits.skip(adaName, id, skip, MON.plusDays(1)).getData();
+        assertNull(after.getMissedDate());
+        assertEquals(List.of(DayOfWeek.MONDAY, DayOfWeek.WEDNESDAY), after.getScheduledDays());
+        assertEquals(MON.plusDays(2), after.getNextDate());
+    }
+
+    @Test
+    void checkingInOnARestDayIsRejected() {
+        UUID id = habits.createHabit(adaName, mondayWednesday(), MON).getData().getHabitId();
+        assertThrows(ApiException.class, () -> habits.checkInToHabit(adaName, checkInRequest(id), MON.plusDays(1)));
+    }
+
+    @Test
+    void stagesAdvanceWithCompletedSessionsNotElapsedDays() {
+        Habit drafted = new Habit();
+        drafted.setTitle("Read");
+        for (int phase = 1; phase <= 2; phase++) {
+            Milestone stage = new Milestone();
+            stage.setHabit(drafted);
+            stage.setPhase(phase);
+            stage.setTitle("Stage " + phase);
+            stage.setStartDay(phase * 2 - 1);
+            stage.setEndDay(phase * 2);
+            drafted.getMilestones().add(stage);
+        }
+        UUID id = habits.saveGeneratedHabit(adaName, drafted, null, MON).getHabitId();
+        habits.checkInToHabit(adaName, checkInRequest(id), MON);
+        assertEquals("Stage 1", habits.getHabit(adaName, id, MON.plusDays(30)).getData().getMilestoneTitle());
+        assertEquals("Stage 2", habits.checkInToHabit(adaName, checkInRequest(id), MON.plusDays(30)).getData().getMilestoneTitle());
+    }
+
+    // ---- drafted stages
+
+    @Test
+    void draftedStagesKeepTheUsersOwnPlanAndStayPrivate() throws Exception {
+        call(ada, post(HABIT + "/generate-habits"),
+                "{\"rawGoalDescription\":\"Read\",\"plan\":" + plan("Read novels", "[\"MONDAY\"]", ",\"targetMinutes\":30") + "}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.title").value("Read novels"))
+                .andExpect(jsonPath("$.data.scheduledDays", contains("MONDAY")))
+                .andExpect(jsonPath("$.data.milestones", hasSize(4)))
+                .andExpect(jsonPath("$.data.milestoneTarget").value("10 minutes"))
+                .andExpect(jsonPath("$.data.groupId").isEmpty());
+    }
+
+    // ---- ownership and accounts
+
+    @Test
+    void otherPeoplesHabitsLookLikeTheyDoNotExist() throws Exception {
+        String id = create(ada, "Read", "");
+        String date = "{\"date\":\"" + LocalDate.now() + "\",\"to\":\"" + LocalDate.now().plusDays(1) + "\"}";
+        call(ben, get(HABIT + "/get-habit/" + id), null).andExpect(status().isNotFound());
+        call(ben, get(HABIT + "/" + id + "/progress"), null).andExpect(status().isNotFound());
+        call(ben, put(HABIT + "/update-habit/" + id), plan("Mine now", ALL_DAYS, "")).andExpect(status().isNotFound());
+        call(ben, put(HABIT + "/" + id + "/archive"), null).andExpect(status().isNotFound());
+        checkIn(ben, id).andExpect(status().isNotFound());
+        call(ben, post(HABIT + "/" + id + "/skip"), date).andExpect(status().isNotFound());
+        call(ben, post(HABIT + "/" + id + "/reschedule"), date).andExpect(status().isNotFound());
+        call(ben, post(GROUP + "/join"), join(id, "MATCH", null)).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void everythingNeedsAToken() throws Exception {
+        mvc.perform(get(HABIT + "/my-active-habit")).andExpect(status().isUnauthorized());
+        mvc.perform(get(GROUP + "/mine")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/v1/notifications")).andExpect(status().isUnauthorized());
+        mvc.perform(get(HABIT + "/weekly-review")).andExpect(status().isUnauthorized());
+        mvc.perform(post(HABIT + "/check-in").contentType(MediaType.APPLICATION_JSON).content("{}")).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void signingUpWithATakenUsernameGivesNoToken() throws Exception {
+        mvc.perform(post("/auth/signup").contentType(MediaType.APPLICATION_JSON).content(signUpBody(adaName, "Eve")))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.accessToken").doesNotExist());
+    }
+
+    @Test
+    void loginRefreshAndLogout() throws Exception {
+        mvc.perform(post("/auth/login").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"" + adaName + "\",\"password\":\"wrong\"}"))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(post("/auth/login").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"nobody-here\",\"password\":\"wrong\"}"))
+                .andExpect(status().isUnauthorized());
+        Cookie refresh = mvc.perform(post("/auth/login").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"" + adaName + "\",\"password\":\"pw\"}"))
+                .andExpect(status().isOk()).andReturn().getResponse().getCookie("refreshToken");
+        assertNotNull(refresh);
+        mvc.perform(get("/auth/refresh").cookie(refresh)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.accessToken").isNotEmpty());
+        mvc.perform(get("/auth/refresh")).andExpect(status().isUnauthorized());
+        mvc.perform(post("/auth/logout")).andExpect(status().isOk());
+    }
+
+    @Test
+    void theAccountEndpointNeverReturnsThePasswordHash() throws Exception {
+        call(ada, get("/api/v1/user/me"), null).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.username").value(adaName))
+                .andExpect(content().string(not(containsString("password"))));
+    }
+
+    // ---- squads
+
+    @Test
+    void matchingPutsPeopleTogetherOnlyWhenAsked() throws Exception {
+        String adasHabit = create(ada, "Save money", ",\"category\":\"FINANCE\"");
+        String bensHabit = create(ben, "Budget", ",\"category\":\"FINANCE\"");
+        String squadId = data(call(ada, post(GROUP + "/join"), join(adasHabit, "MATCH", null)).andExpect(status().isOk()))
+                .get(0).get("id").asString();
+        call(ada, post(GROUP + "/join"), join(adasHabit, "MATCH", null)).andExpect(status().isConflict());
+        call(ben, get(GROUP + "/" + squadId), null).andExpect(status().isNotFound());
+
+        call(ben, post(GROUP + "/join"), join(bensHabit, "MATCH", null)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].id").value(squadId))
+                .andExpect(jsonPath("$.data[0].members", hasSize(greaterThanOrEqualTo(2))));
+        call(ben, get(GROUP + "/" + squadId), null).andExpect(status().isOk());
+
+        // leaving ends the sharing but not the habit
+        call(ben, delete(GROUP + "/" + squadId + "/membership"), null).andExpect(jsonPath("$.data", empty()));
+        call(ben, get(HABIT + "/get-habit/" + bensHabit), null).andExpect(jsonPath("$.data.groupId").isEmpty());
+        call(ada, get(GROUP + "/mine"), null).andExpect(jsonPath("$.data[0].members", hasSize(1)));
+    }
+
+    @Test
+    void squadsSeeOnlyWhatMembersShare() throws Exception {
+        String adasHabit = create(ada, "Meditate", "");
+        create(ada, "Something private", "");
+        String bensHabit = create(ben, "Breathe", "");
+        JsonNode squad = data(call(ada, post(GROUP + "/join"), join(adasHabit, "INVITE", null))).get(0);
+        assertTrue(squad.get("inviteOnly").asBoolean());
+        String code = squad.get("inviteCode").asString();
+        checkIn(ada, adasHabit).andExpect(status().isOk());
+
+        call(ben, post(GROUP + "/join"), join(bensHabit, "CODE", "WRONG")).andExpect(status().isNotFound());
+        call(ben, post(GROUP + "/join"), join(bensHabit, "CODE", code.toLowerCase())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].members[1].checkedInToday").value(true))
+                .andExpect(jsonPath("$.data[0].members[1].habitTitle").value("Meditate"))
+                .andExpect(jsonPath("$.data[0].activity", hasSize(1)))
+                .andExpect(content().string(not(containsString("Something private"))));
+
+        call(ada, put(GROUP + "/" + squad.get("id").asString() + "/sharing"), "{\"shareTitle\":false,\"shareProgress\":false}")
+                .andExpect(jsonPath("$.data[0].sharing.shareProgress").value(false));
+        call(ben, get(GROUP + "/mine"), null)
+                .andExpect(jsonPath("$.data[0].members[1].sharing").value(false))
+                .andExpect(content().string(not(containsString("Meditate"))))
+                .andExpect(jsonPath("$.data[0].members[1].checkedInToday").isEmpty())
+                .andExpect(jsonPath("$.data[0].members[1].streak").isEmpty())
+                .andExpect(jsonPath("$.data[0].activity", empty()));
+    }
+
+    @Test
+    void joiningSharesNothingUnlessTheMemberSaysSo() throws Exception {
+        String adasHabit = create(ada, "Therapy homework", "");
+        String bensHabit = create(ben, "Run", "");
+        String body = "{\"habitId\":\"" + adasHabit + "\",\"mode\":\"INVITE\",\"name\":\"Sunday crew\"}";
+        JsonNode squad = data(call(ada, post(GROUP + "/join"), body)).get(0);
+        assertEquals("Sunday crew", squad.get("name").asString());
+        checkIn(ada, adasHabit).andExpect(status().isOk());
+        String seen = call(ben, post(GROUP + "/join"), join(bensHabit, "CODE", squad.get("inviteCode").asString()))
+                .andExpect(jsonPath("$.data[0].members[1].checkedInToday").isEmpty())
+                .andExpect(jsonPath("$.data[0].activity", empty()))
+                .andReturn().getResponse().getContentAsString();
+        assertFalse(seen.contains("Therapy"));
+        call(ben, get(GROUP + "/" + squad.get("id").asString()), null).andExpect(content().string(not(containsString("Therapy"))));
+    }
+
+    @Test
+    void onlyTheOwnerRunsAnInviteOnlySquad() throws Exception {
+        String adasHabit = create(ada, "Study", "");
+        String bensHabit = create(ben, "Study too", "");
+        JsonNode squad = data(call(ada, post(GROUP + "/join"), join(adasHabit, "INVITE", null))).get(0);
+        String path = GROUP + "/" + squad.get("id").asString();
+        String code = squad.get("inviteCode").asString();
+        call(ben, put(path + "/goal"), "{\"target\":2}").andExpect(status().isNotFound());
+        JsonNode bens = data(call(ben, post(GROUP + "/join"), join(bensHabit, "CODE", code))).get(0);
+        assertFalse(bens.get("owner").asBoolean());
+        String adaMember = bens.get("members").get(1).get("id").asString();
+
+        call(ben, put(path + "/goal"), "{\"target\":2}").andExpect(status().isForbidden());
+        call(ben, post(path + "/invite-code"), null).andExpect(status().isForbidden());
+        call(ben, delete(path + "/members/" + adaMember), null).andExpect(status().isForbidden());
+
+        call(ada, put(path + "/goal"), "{\"intention\":\"Exam week\",\"target\":2}").andExpect(jsonPath("$.data[0].weeklyTarget").value(2));
+        call(ada, put(path + "/goal"), "{\"target\":0}").andExpect(status().isBadRequest());
+        call(ada, put("/api/v1/notifications/preferences"), preferences(true)).andExpect(status().isOk());
+        checkIn(ada, adasHabit);
+        call(ada, get("/api/v1/notifications"), null).andExpect(jsonPath("$.data.items", empty()));
+        checkIn(ben, bensHabit);
+        call(ben, get(GROUP + "/mine"), null).andExpect(jsonPath("$.data[0].weeklyDone").value(2))
+                .andExpect(jsonPath("$.data[0].weeklyIntention").value("Exam week"));
+        call(ada, get("/api/v1/notifications"), null).andExpect(jsonPath("$.data.items", hasSize(1)))
+                .andExpect(jsonPath("$.data.items[0].title", containsString("reached its weekly goal")));
+        call(ben, get("/api/v1/notifications"), null).andExpect(jsonPath("$.data.items", empty())); // squad news is off by default
+
+        String benMember = data(call(ada, get(GROUP + "/mine"), null)).get(0).get("members").get(1).get("id").asString();
+        String newCode = data(call(ada, delete(path + "/members/" + benMember), null).andExpect(jsonPath("$.data[0].members", hasSize(1))))
+                .get(0).get("inviteCode").asString();
+        assertNotEquals(code, newCode);
+        call(ben, get(GROUP + "/mine"), null).andExpect(jsonPath("$.data", empty()));
+        call(ben, post(GROUP + "/join"), join(bensHabit, "CODE", code)).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void encouragementIsForSharedSessionsOnly() throws Exception {
+        String adasHabit = create(ada, "Study", "");
+        String bensHabit = create(ben, "Run", "");
+        JsonNode squad = data(call(ada, post(GROUP + "/join"), join(adasHabit, "INVITE", null))).get(0);
+        String path = GROUP + "/" + squad.get("id").asString();
+        call(ben, post(GROUP + "/join"), join(bensHabit, "CODE", squad.get("inviteCode").asString()));
+        call(ada, put("/api/v1/notifications/preferences"), preferences(true)).andExpect(status().isOk());
+        checkIn(ada, adasHabit);
+        String activity = data(call(ben, get(GROUP + "/mine"), null)).get(0).get("activity").get(0).get("id").asString();
+        String cheer = "{\"activityId\":\"" + activity + "\",\"cheer\":\"%s\"}";
+
+        call(ada, put(path + "/cheer"), cheer.formatted("PROUD")).andExpect(status().isNotFound()); // not your own
+        call(ben, put(path + "/cheer"), cheer.formatted("RUDE")).andExpect(status().isBadRequest());
+        call(ben, put(path + "/cheer"), cheer.formatted("PROUD")).andExpect(status().isOk());
+        call(ben, put(path + "/cheer"), cheer.formatted("LETS_GO")).andExpect(jsonPath("$.data[0].activity[0].cheers", hasSize(1)))
+                .andExpect(jsonPath("$.data[0].activity[0].cheers[0].cheer").value("LETS_GO"));
+        call(ada, get("/api/v1/notifications"), null).andExpect(jsonPath("$.data.unread").value(1)); // changing it isn't news
+        call(ada, put("/api/v1/notifications/read"), null).andExpect(status().isOk());
+        call(ada, get("/api/v1/notifications"), null).andExpect(jsonPath("$.data.unread").value(0));
+
+        call(ada, put(path + "/sharing"), "{\"shareProgress\":false}");
+        call(ben, put(path + "/cheer"), cheer.formatted("PROUD")).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void blockedPeopleDoNotSeeEachOtherAndAreNotMatchedAgain() throws Exception {
+        String adasHabit = create(ada, "Cook", ",\"category\":\"NUTRITION\"");
+        String bensHabit = create(ben, "Bake", ",\"category\":\"NUTRITION\"");
+        JsonNode squad = data(call(ada, post(GROUP + "/join"), join(adasHabit, "MATCH", null))).get(0);
+        JsonNode bens = data(call(ben, post(GROUP + "/join"), join(bensHabit, "MATCH", null))).get(0);
+        assertEquals(squad.get("id"), bens.get("id"));
+        String path = GROUP + "/" + squad.get("id").asString();
+        call(ada, put(path + "/goal"), "{\"intention\":\"free text\",\"target\":5}").andExpect(status().isBadRequest());
+        call(ada, put(path + "/goal"), "{\"target\":5}").andExpect(status().isOk());
+
+        String adaMember = bens.get("members").get(1).get("id").asString();
+        call(ben, post(path + "/members/" + adaMember + "/report"), "{\"reason\":\"SPAM\"}")
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].members", hasSize(1)));
+        call(ada, get(GROUP + "/mine"), null).andExpect(jsonPath("$.data[0].members", hasSize(1)));
+        call(ben, delete(path + "/membership"), null);
+        call(ben, post(GROUP + "/join"), join(bensHabit, "MATCH", null)).andExpect(jsonPath("$.data[0].id", not(squad.get("id").asString())));
+    }
+
+    @Test
+    void clientsCanOnlyRecordTheEventsThatAreTheirs() throws Exception {
+        call(ada, post("/api/v1/user/events"), "{\"type\":\"RECOVERY_STARTED\"}").andExpect(status().isOk());
+        call(ada, post("/api/v1/user/events"), "{\"type\":\"HABIT_CHECKED_IN\"}").andExpect(status().isBadRequest());
+    }
+
+    // ---- helpers
+
+    private static String preferences(boolean squad) {
+        return "{\"habitReminders\":true,\"squad\":" + squad + ",\"reviewDay\":\"SUNDAY\",\"reviewTime\":\"18:00\"}";
+    }
+
+    private String signUpBody(String username, String firstName) {
+        return """
+                {"username":"%s","password":"pw","email":"x@example.com","dateOfBirth":"2000-01-01",
+                 "gender":"FEMALE","firstName":"%s","lastName":"Test"}
+                """.formatted(username, firstName);
+    }
+
+    private String signUp(String username, String firstName) throws Exception {
+        return json.readTree(mvc.perform(post("/auth/signup").contentType(MediaType.APPLICATION_JSON)
+                        .content(signUpBody(username, firstName)))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).get("accessToken").asString();
+    }
+
+    private org.springframework.test.web.servlet.ResultActions call(String token, MockHttpServletRequestBuilder request, String body)
+            throws Exception {
+        request.header("Authorization", "Bearer " + token);
+        if (body != null) request.contentType(MediaType.APPLICATION_JSON).content(body);
+        return mvc.perform(request);
+    }
+
+    private org.springframework.test.web.servlet.ResultActions checkIn(String token, String id) throws Exception {
+        return call(token, post(HABIT + "/check-in"), "{\"habitId\":\"" + id + "\"}");
+    }
+
+    private JsonNode data(org.springframework.test.web.servlet.ResultActions result) throws Exception {
+        return json.readTree(result.andReturn().getResponse().getContentAsString()).get("data");
+    }
+
+    private String create(String token, String title, String extra) throws Exception {
+        return data(call(token, post(HABIT + "/create-habit"), plan(title, ALL_DAYS, extra)).andExpect(status().isOk()))
+                .get("habitId").asString();
+    }
+
+    private static String plan(String title, String days, String extra) {
+        return "{\"title\":\"" + title + "\",\"scheduledDays\":" + days + extra + "}";
+    }
+
+    private static String join(String habitId, String mode, String code) {
+        return "{\"habitId\":\"" + habitId + "\",\"mode\":\"" + mode + "\",\"sharing\":{\"shareTitle\":true,\"shareProgress\":true}" + (code == null ? "" : ",\"inviteCode\":\"" + code + "\"") + "}";
+    }
+
+    private static HabitPlanRequest mondayWednesday() {
+        HabitPlanRequest plan = new HabitPlanRequest();
+        plan.setTitle("Read");
+        plan.setScheduledDays(EnumSet.of(DayOfWeek.MONDAY, DayOfWeek.WEDNESDAY));
+        return plan;
+    }
+
+    private static CheckInRequest checkInRequest(UUID id) {
+        CheckInRequest request = new CheckInRequest();
+        request.setHabitId(id);
+        return request;
+    }
+
+    private static RescheduleRequest move(LocalDate from, LocalDate to) {
+        RescheduleRequest request = new RescheduleRequest();
+        request.setDate(from);
+        request.setTo(to);
+        return request;
+    }
+
+    @Test
+    void withoutGoogleSetUpThereIsNoGoogleButton() throws Exception {
+        mvc.perform(get("/auth/providers")).andExpect(status().isOk()).andExpect(jsonPath("$.data.google").value(false));
+        mvc.perform(get("/oauth2/authorization/google")).andExpect(status().isUnauthorized());
+    }
+}

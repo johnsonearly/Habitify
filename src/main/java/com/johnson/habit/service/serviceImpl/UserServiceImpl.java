@@ -1,10 +1,13 @@
 package com.johnson.habit.service.serviceImpl;
 
-import com.johnson.habit.auth.util.JwtUtil;
+import com.johnson.habit.service.EventLog;
+import com.johnson.habit.entity.enums.EventType;
 import com.johnson.habit.dto.UserDTO;
+import com.johnson.habit.dto.UserProfileDTO;
 import com.johnson.habit.entity.UserEntity;
 import com.johnson.habit.repository.UserRepository;
 import com.johnson.habit.response.SuccessResponse;
+import com.johnson.habit.response.exception.ApiException;
 import com.johnson.habit.response.exception.DefaultErrorException;
 import com.johnson.habit.service.UserService;
 import lombok.RequiredArgsConstructor;
@@ -27,6 +30,7 @@ public class UserServiceImpl implements UserService {
 
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
+    private final EventLog eventLog;
 
     public SuccessResponse<UserEntity> getUserProfileByUsername(String username) {
         log.info("Getting user profile by username: {}", username);
@@ -49,7 +53,6 @@ public class UserServiceImpl implements UserService {
     @Override
     public SuccessResponse<UserEntity> getMe(String token) {
         String username = extractUsername(token);
-        username = username.substring(7);
         SuccessResponse<UserEntity> response = new SuccessResponse<>();
         try {
             UserEntity userEntity = userRepository.findByUsername(username);
@@ -67,6 +70,37 @@ public class UserServiceImpl implements UserService {
         }
         return response;
 
+    }
+
+    @Override
+    public SuccessResponse<UserProfileDTO> fetchme(String token) {
+
+        String username = extractUsername(token);
+
+        SuccessResponse<UserProfileDTO> response = new SuccessResponse<>();
+
+        UserEntity userEntity = userRepository.findByUsername(username);
+
+        if (userEntity == null) {
+            response.setStatusCode(404);
+            response.setMessage("User not found");
+            return response;
+        }
+
+        UserProfileDTO userDTO = new UserProfileDTO();
+
+        userDTO.setName(userEntity.getName());
+        userDTO.setTotalPoints(userEntity.getTotalPoints());
+        userDTO.setLevel(userEntity.getTotalPoints() / 300);
+        userDTO.setXp(userEntity.getXp());
+        userDTO.setGoogleConnected(userEntity.getGoogleId() != null);
+        if (userEntity.getCreatedAt() != null) userDTO.setMemberSince(userEntity.getCreatedAt().toLocalDate());
+
+        response.setData(userDTO);
+        response.setMessage("Success");
+        response.setStatusCode(200);
+
+        return response;
     }
 
     public SuccessResponse<UserDTO> fetchUserProfileByUserName(String username) {
@@ -103,12 +137,8 @@ public class UserServiceImpl implements UserService {
         try {
             log.info("Creating user profile for username {}", userDTO.getUsername());
             if(userRepository.findByUsername(userDTO.getUsername()) != null){
-
-                SuccessResponse successResponse = new SuccessResponse<>();
-                successResponse.setMessage("Username already exists");
-                successResponse.setStatusCode(99);
-                return successResponse;
-
+                // Must stop here: registration signs a token for this username next
+                throw ApiException.conflict("That username is taken. Try another one.");
             }
             UserEntity userEntity = new UserEntity();
             userEntity.setUsername(userDTO.getUsername());
@@ -125,9 +155,12 @@ public class UserServiceImpl implements UserService {
             successResponse.setMessage("Successfully created user profile");
             successResponse.setStatusCode(201);
             userRepository.save(userEntity);
+            eventLog.record(userEntity.getId(), EventType.USER_REGISTERED, null);
 
             return successResponse;
 
+        } catch (ApiException e) {
+            throw e;
         } catch (Exception e) {
             log.error("Error while creating user profile for username {}", userDTO.getUsername());
             log.error(e.getMessage());

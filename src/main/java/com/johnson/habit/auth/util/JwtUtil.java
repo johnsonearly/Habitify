@@ -54,6 +54,23 @@ public class JwtUtil {
                 .getBody();
     }
 
+    private static final String CONNECT_PURPOSE = "connect-google";
+
+    /** Says who asked to connect a Google account. Good for five minutes and nothing else. */
+    public static String generateConnectToken(String username) {
+        return Jwts.builder()
+                .setSubject(username)
+                .claim("purpose", CONNECT_PURPOSE)
+                .setExpiration(new Date(System.currentTimeMillis() + 300000))
+                .signWith(key, SignatureAlgorithm.HS256).compact();
+    }
+
+    public static String readConnectToken(String token) {
+        Claims claims = validateToken(token);
+        if (!CONNECT_PURPOSE.equals(claims.get("purpose"))) throw new IllegalArgumentException("Not a connect token");
+        return claims.getSubject();
+    }
+
     public static String generateRefreshToken(String username) {
         return Jwts.builder()
                 .setSubject(username)
