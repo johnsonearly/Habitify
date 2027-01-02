@@ -5,6 +5,7 @@ import java.time.LocalTime;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.johnson.habit.dto.habit.DayDTO;
 import com.johnson.habit.dto.habit.ProgressCountDTO;
+import com.johnson.habit.dto.reward.RewardDTO;
 import com.johnson.habit.entity.enums.CheckInStatus;
 import com.johnson.habit.entity.enums.HabitCategory;
 import com.johnson.habit.entity.enums.PreferredTime;
@@ -64,4 +65,7 @@ public class HabitDTO {
     private List<DayDTO> lastSevenDays;
     private ProgressCountDTO last7Days;
     private ProgressCountDTO last30Days;
+
+    /** Only in the answer to a check-in: what it brought. */
+    private RewardDTO reward;
 }

@@ -1,6 +1,8 @@
 package com.johnson.habit.service.serviceImpl;
 import com.johnson.habit.dto.LoginRequestDTO;
 import com.johnson.habit.dto.UserDTO;
+import com.johnson.habit.entity.UserEntity;
+import com.johnson.habit.repository.UserRepository;
 import com.johnson.habit.response.SuccessResponse;
 import com.johnson.habit.response.exception.ApiException;
 import com.johnson.habit.response.exception.DefaultErrorException;
@@ -17,6 +19,8 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 
+import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
 import java.util.Map;
 
 import static com.johnson.habit.auth.util.CookieUtil.REFRESH_COOKIE;
@@ -32,6 +36,7 @@ public class AuthServiceImpl implements AuthService {
 
     private final UserService userService;
     private final PasswordEncoder passwordEncoder;
+    private final UserRepository users;
 
     @Override
     public ResponseEntity<?> login(LoginRequestDTO loginRequest) {
@@ -67,10 +72,10 @@ public class AuthServiceImpl implements AuthService {
     }
 
     @Override
-    public ResponseEntity<?> register(UserDTO user) {
+    public ResponseEntity<?> register(UserDTO user, LocalDate today) {
         try {
             log.info("[AuthService] Registering brand new user: {}", user.getUsername());
-            userService.createUser(user);
+            userService.createUser(user, today);
 
             String accessToken = generateToken(user.getUsername());
             String refreshToken = generateRefreshToken(user.getUsername());
@@ -121,6 +126,13 @@ public class AuthServiceImpl implements AuthService {
 
             // 3. FIX: Safely extract the subject (username) from the validated claims payload
             String username = claims.getSubject();
+
+            // A session from before a new password ends here. Tokens only know whole seconds.
+            UserEntity user = users.findByUsername(username);
+            if (user != null && user.getPasswordChangedAt() != null
+                    && claims.getIssuedAt().toInstant().isBefore(user.getPasswordChangedAt().truncatedTo(ChronoUnit.SECONDS))) {
+                return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("message", "Your password was changed. Log in again."));
+            }
 
             // 4. FIX: Use the static utility reference to mint the fresh access token
             String newAccessToken = generateToken(username);

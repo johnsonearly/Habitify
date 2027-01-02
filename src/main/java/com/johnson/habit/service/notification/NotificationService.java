@@ -118,6 +118,24 @@ public class NotificationService {
         return SuccessResponse.ok("This browser won't get notifications", null);
     }
 
+    /** Removes news that is no longer true, so the person can also get it again once it is. */
+    public void withdraw(UserEntity user, String key) {
+        notifications.deleteAllByUserIdAndDedupeKey(user.getId(), key);
+    }
+
+    /** Removes "someone encouraged you" for a session that was taken back. */
+    public void withdrawAbout(UserEntity user, UUID checkInId) {
+        notifications.deleteAllByUserIdAndDedupeKeyStartingWithAndDedupeKeyEndingWith(user.getId(), "cheer:", ":" + checkInId);
+    }
+
+    /**
+     * Removes squad news nobody has noticed yet. What was read or pushed stays: otherwise checking in and
+     * undoing it over and over would message the whole squad each time.
+     */
+    public void withdrawUnseen(String key) {
+        notifications.deleteAllByDedupeKeyAndReadAtIsNullAndPushStateIn(key, List.of(PushState.NONE, PushState.PENDING));
+    }
+
     public void forgetHabit(UUID habitId) {
         notifications.deleteAllByHabitId(habitId);
     }

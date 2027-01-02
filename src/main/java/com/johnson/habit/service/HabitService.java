@@ -17,12 +17,14 @@ public interface HabitService {
     HabitDTO saveGeneratedHabit(String username, Habit habit, HabitPlanRequest plan, LocalDate today);
     SuccessResponse<HabitDTO> updateHabit(String username, UUID habitId, HabitPlanRequest plan, LocalDate today);
     SuccessResponse<HabitDTO> archiveHabit(String username, UUID habitId, LocalDate today);
-    SuccessResponse<Void> deleteHabit(String username, UUID habitId);
+    SuccessResponse<Void> deleteHabit(String username, UUID habitId, LocalDate today);
     SuccessResponse<HabitDTO> pause(String username, UUID habitId, LocalDate today);
     SuccessResponse<HabitDTO> resume(String username, UUID habitId, LocalDate today);
     SuccessResponse<HabitDTO> getHabit(String username, UUID habitId, LocalDate today);
     SuccessResponse<HabitProgressDTO> getProgress(String username, UUID habitId, LocalDate today);
     SuccessResponse<HabitDTO> checkInToHabit(String username, CheckInRequest request, LocalDate today);
+    /** Takes back today's check-in: the record, its XP, streak, stage and what was announced because of it. */
+    SuccessResponse<HabitDTO> undoCheckIn(String username, UUID habitId, LocalDate today);
     SuccessResponse<HabitDTO> skip(String username, UUID habitId, SkipRequest request, LocalDate today);
     SuccessResponse<HabitDTO> reschedule(String username, UUID habitId, RescheduleRequest request, LocalDate today);
     SuccessResponse<List<HabitDTO>> getActiveHabits(String username, LocalDate today);

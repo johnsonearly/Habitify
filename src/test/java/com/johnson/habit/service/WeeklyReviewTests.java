@@ -36,7 +36,7 @@ class WeeklyReviewTests {
         dto.setGender(Gender.MALE);
         dto.setFirstName("Wes");
         dto.setLastName("Test");
-        users.createUser(dto);
+        users.createUser(dto, java.time.LocalDate.now());
     }
 
     @Test

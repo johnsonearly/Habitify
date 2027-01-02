@@ -53,6 +53,10 @@ public class GoogleSignIn implements AuthenticationSuccessHandler, Authenticatio
             String token = JwtUtil.generateRefreshToken(outcome.username());
             response.addHeader(HttpHeaders.SET_COOKIE, CookieUtil.createRefreshTokenCookie(token).toString());
         }
+        if (outcome.newcomer() != null) {
+            String token = JwtUtil.generateSignUpToken(outcome.newcomer());
+            response.addHeader(HttpHeaders.SET_COOKIE, CookieUtil.createSignUpCookie(token).toString());
+        }
         finish(request, response, outcome.result());
     }
 

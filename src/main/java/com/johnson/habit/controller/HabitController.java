@@ -39,6 +39,13 @@ public class HabitController {
         return ResponseEntity.ok(habitService.checkInToHabit(auth.getName(), checkIn, ClientDate.today(request)));
     }
 
+    /** Undoes today's check-in. Answers 409 when there is none. */
+    @DeleteMapping("/{id}/check-in")
+    public ResponseEntity<SuccessResponse<HabitDTO>> undoCheckIn(
+            Authentication auth, HttpServletRequest request, @PathVariable UUID id) {
+        return ResponseEntity.ok(habitService.undoCheckIn(auth.getName(), id, ClientDate.today(request)));
+    }
+
     @PostMapping("/{id}/skip")
     public ResponseEntity<SuccessResponse<HabitDTO>> skip(
             Authentication auth, HttpServletRequest request, @PathVariable UUID id, @Valid @RequestBody SkipRequest skip) {
@@ -75,8 +82,9 @@ public class HabitController {
 
     /** Permanent. Stopping (archive) keeps the history; this doesn't. */
     @DeleteMapping("/{id}")
-    public ResponseEntity<SuccessResponse<Void>> deleteHabit(Authentication auth, @PathVariable UUID id) {
-        return ResponseEntity.ok(habitService.deleteHabit(auth.getName(), id));
+    public ResponseEntity<SuccessResponse<Void>> deleteHabit(
+            Authentication auth, HttpServletRequest request, @PathVariable UUID id) {
+        return ResponseEntity.ok(habitService.deleteHabit(auth.getName(), id, ClientDate.today(request)));
     }
 
     /** {@code week} is a Monday; left out, it's the latest week worth looking back on. */

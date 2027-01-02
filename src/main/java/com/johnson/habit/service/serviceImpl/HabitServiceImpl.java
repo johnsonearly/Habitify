@@ -6,11 +6,13 @@ import com.johnson.habit.entity.enums.PreferredTime;
 import com.johnson.habit.repository.EncouragementRepository;
 import com.johnson.habit.service.EventLog;
 import com.johnson.habit.service.Insights;
+import com.johnson.habit.service.Progression;
 import com.johnson.habit.service.SessionMilestones;
 import com.johnson.habit.service.WeeklyReviewService;
 import com.johnson.habit.service.notification.NotificationService;
 import java.time.Instant;
 import java.time.LocalTime;
+import com.johnson.habit.dto.event.EventNewsDTO;
 import com.johnson.habit.dto.HabitDTO;
 import com.johnson.habit.dto.dashboard.DashboardStatsDTO;
 import com.johnson.habit.dto.habit.*;
@@ -27,6 +29,8 @@ import com.johnson.habit.service.GroupTableService;
 import com.johnson.habit.service.HabitCalendar;
 import com.johnson.habit.service.HabitMapper;
 import com.johnson.habit.service.HabitService;
+import com.johnson.habit.service.LiveEventService;
+import com.johnson.habit.service.RewardService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -40,12 +44,6 @@ import java.util.*;
 @RequiredArgsConstructor
 @Transactional
 public class HabitServiceImpl implements HabitService {
-    private static final int XP_PER_CHECK_IN = 10;
-    private static final int POINTS_PER_CHECK_IN = 5;
-    private static final int POINTS_PER_LEVEL = 300;
-    // A small version keeps things going but isn't the full session. Finishing the full one later adds the rest.
-    private static final int XP_PER_MINIMUM = 5;
-    private static final int POINTS_PER_MINIMUM = 2;
     private static final int WEEKS_SHOWN = 8;
 
     private final HabitRepository habitRepository;
@@ -56,6 +54,8 @@ public class HabitServiceImpl implements HabitService {
     private final WeeklyReviewService weeklyReviews;
     private final NotificationService notifications;
     private final EventLog events;
+    private final RewardService rewards;
+    private final LiveEventService liveEvents;
 
     @Override
     public SuccessResponse<HabitDTO> createHabit(String username, HabitPlanRequest plan, LocalDate today) {
@@ -94,7 +94,7 @@ public class HabitServiceImpl implements HabitService {
         return SuccessResponse.ok("Habit updated", HabitMapper.toDTO(habit, today));
     }
 
-    /** Stops a habit without deleting it: check-ins, points and past progress stay. */
+    /** Stops a habit without deleting it: check-ins, XP and past progress stay. */
     @Override
     public SuccessResponse<HabitDTO> archiveHabit(String username, UUID habitId, LocalDate today) {
         Habit habit = findActiveHabit(username, habitId);
@@ -105,12 +105,13 @@ public class HabitServiceImpl implements HabitService {
         return SuccessResponse.ok("Habit stopped", HabitMapper.toDTO(habit, today));
     }
 
-    /** Erases a habit and its history. Points already earned stay with the user. */
+    /** Erases a habit and its history. XP already earned stays with the user. */
     @Override
-    public SuccessResponse<Void> deleteHabit(String username, UUID habitId) {
+    public SuccessResponse<Void> deleteHabit(String username, UUID habitId, LocalDate today) {
         UserEntity user = lockUser(username);
         Habit habit = findHabit(username, habitId);
         if (habit.getGroupId() != null) groupTableService.leave(username, habit.getGroupId());
+        liveEvents.deleting(user, habit, today);
         encouragementRepository.deleteAllForHabit(habitId);
         notifications.forgetHabit(habitId);
         user.getHabits().remove(habit);
@@ -169,6 +170,9 @@ public class HabitServiceImpl implements HabitService {
 
     @Override
     public SuccessResponse<HabitDTO> checkInToHabit(String username, CheckInRequest request, LocalDate today) {
+        if (request.getDate() != null && !request.getDate().equals(today)) {
+            throw ApiException.badRequest("That day is over, so it can't be checked in any more");
+        }
         UserEntity user = lockUser(username);
         Habit habit = findActiveHabit(username, request.getHabitId());
         HabitCalendar calendar = new HabitCalendar(habit, today);
@@ -183,7 +187,12 @@ public class HabitServiceImpl implements HabitService {
         if (checkIn == null && !calendar.isPlanned(today)) {
             throw ApiException.badRequest("This habit isn't planned for today");
         }
+        RewardService.Standing standing = rewards.standing(user, today);
         if (checkIn == null) checkIn = newRecord(habit, today);
+        checkIn.setPreviousStatus(before);
+        checkIn.setPreviousReason(checkIn.getReason());
+        checkIn.setPreviousRescheduledTo(checkIn.getRescheduledTo());
+        checkIn.setLongestStreakBefore(habit.getLongestStreak());
         checkIn.setStatus(now);
         checkIn.setReason(null);
         checkIn.setRescheduledTo(null);
@@ -193,11 +202,7 @@ public class HabitServiceImpl implements HabitService {
         habit.setLongestStreak(Math.max(habit.getLongestStreak(), habit.getCurrentStreak()));
 
         boolean full = now == CheckInStatus.COMPLETED;
-        boolean upgraded = before == CheckInStatus.MINIMUM;
-        user.setXp(user.getXp() + (full ? XP_PER_CHECK_IN : XP_PER_MINIMUM) - (upgraded ? XP_PER_MINIMUM : 0));
-        user.setTotalPoints(user.getTotalPoints() + (full ? POINTS_PER_CHECK_IN : POINTS_PER_MINIMUM) - (upgraded ? POINTS_PER_MINIMUM : 0));
-        user.setLevel(user.getTotalPoints() / POINTS_PER_LEVEL);
-        if (!upgraded) user.setCheckins(user.getCheckins() + 1);
+        user.setXp(user.getXp() + Progression.xpFor(now) - Progression.xpFor(before));
 
         events.record(user.getId(), full ? EventType.HABIT_CHECKED_IN : EventType.MINIMUM_ACTION_COMPLETED, habit.getHabitId());
         if (full) {
@@ -205,7 +210,54 @@ public class HabitServiceImpl implements HabitService {
             celebrate(user, habit, today);
             groupTableService.sessionCompleted(habit, today);
         }
-        return SuccessResponse.ok("Check-in successful", HabitMapper.toDTO(habit, today));
+        HabitDTO answer = HabitMapper.toDTO(habit, today);
+        EventNewsDTO event = liveEvents.checkedIn(user, today); // first, so its XP is part of the reward
+        answer.setReward(rewards.give(user, standing, today));
+        answer.getReward().setEvent(event);
+        return SuccessResponse.ok("Check-in successful", answer);
+    }
+
+    @Override
+    public SuccessResponse<HabitDTO> undoCheckIn(String username, UUID habitId, LocalDate today) {
+        UserEntity user = lockUser(username);
+        Habit habit = findActiveHabit(username, habitId);
+        HabitCalendar calendar = new HabitCalendar(habit, today);
+        CheckIn checkIn = calendar.record(today);
+        CheckInStatus undone = checkIn == null ? null : checkIn.getStatus();
+        if (undone != CheckInStatus.COMPLETED && undone != CheckInStatus.MINIMUM) {
+            throw ApiException.conflict("There's no check-in to undo today");
+        }
+        CheckInStatus restored = checkIn.getPreviousStatus();
+        RewardService.Standing standing = rewards.standing(user, today);
+
+        if (undone == CheckInStatus.COMPLETED) {
+            notifications.withdraw(user, milestoneKey(habit, calendar.sessionNumber(today)));
+            notifications.withdrawAbout(user, checkIn.getId());
+            encouragementRepository.deleteAllByCheckInId(checkIn.getId());
+            stepBack(habit);
+        }
+        if (checkIn.getLongestStreakBefore() != null) habit.setLongestStreak(checkIn.getLongestStreakBefore());
+        if (restored == null) {
+            habit.getCheckIns().remove(checkIn);
+            checkInRepository.delete(checkIn);
+        } else {
+            // Back to the small version, the skip or the move it replaced.
+            checkIn.setStatus(restored);
+            checkIn.setReason(checkIn.getPreviousReason());
+            checkIn.setRescheduledTo(checkIn.getPreviousRescheduledTo());
+            checkIn.setPreviousStatus(null);
+            checkIn.setPreviousReason(null);
+            checkIn.setPreviousRescheduledTo(null);
+        }
+        checkInRepository.flush();
+
+        habit.setCurrentStreak(new HabitCalendar(habit, today).currentStreak());
+        user.setXp(Math.max(0, user.getXp() - Progression.xpFor(undone) + Progression.xpFor(restored)));
+        rewards.takeBack(user, standing, today);
+        liveEvents.undone(user, today);
+        events.record(user.getId(), EventType.CHECK_IN_UNDONE, habitId);
+        if (undone == CheckInStatus.COMPLETED) groupTableService.sessionUndone(habit, today);
+        return SuccessResponse.ok("Check-in undone", HabitMapper.toDTO(habit, today));
     }
 
     @Override
@@ -252,7 +304,6 @@ public class HabitServiceImpl implements HabitService {
     public SuccessResponse<DashboardStatsDTO> getDashboardStats(String username, LocalDate today) {
         UserEntity user = findUser(username);
         DashboardStatsDTO stats = new DashboardStatsDTO();
-        stats.setTotalPoints(user.getTotalPoints());
 
         ProgressCountDTO last7 = new ProgressCountDTO();
         ProgressCountDTO previous7 = new ProgressCountDTO();
@@ -282,6 +333,7 @@ public class HabitServiceImpl implements HabitService {
         stats.setPrevious7Days(previous7);
         stats.setWeeks(weeks);
         stats.setInsight(Insights.find(all, today).stream().findFirst().orElse(null));
+        stats.setChallenge(rewards.challenge(user, all, today));
         stats.setFocus(weeklyReviews.currentFocus(username, today));
         LocalDate reviewWeek = WeeklyReviewService.reviewWeek(today);
         WeekDTO reviewed = weeks.stream().filter(week -> week.getWeekStart().equals(reviewWeek)).findFirst().orElseThrow();
@@ -342,8 +394,12 @@ public class HabitServiceImpl implements HabitService {
         int sessions = new HabitCalendar(habit, today).sessionNumber(today);
         if (!SessionMilestones.isMilestone(sessions)) return;
         notifications.notify(user, new NotificationService.Message(NotificationType.PROGRESS,
-                "progress:" + habit.getHabitId() + ":" + sessions, sessions + " sessions of " + habit.getTitle(),
+                milestoneKey(habit, sessions), sessions + " sessions of " + habit.getTitle(),
                 "Each one was a choice to show up.", "/habits/" + habit.getHabitId(), habit.getHabitId()), Instant.now());
+    }
+
+    private static String milestoneKey(Habit habit, int sessions) {
+        return "progress:" + habit.getHabitId() + ":" + sessions;
     }
 
     /** Explaining or moving a day that has already passed is what we call recovering from a miss. */
@@ -417,5 +473,21 @@ public class HabitServiceImpl implements HabitService {
             stages.get(i + 1).setActive(true);
             habit.setCurrentPhase(i + 1);
         }
+    }
+
+    /** The opposite of advanceStage. Only reopens a stage that this one session had finished. */
+    private void stepBack(Habit habit) {
+        int before = habit.getCurrentDay();
+        habit.setCurrentDay(Math.max(0, before - 1));
+        List<Milestone> stages = HabitMapper.stages(habit);
+        int phase = habit.getCurrentPhase();
+        if (phase < 1 || phase >= stages.size()) return;
+        Milestone finished = stages.get(phase - 1);
+        if (before < finished.getEndDay() || habit.getCurrentDay() >= finished.getEndDay()) return;
+        stages.get(phase).setActive(false);
+        finished.setCompleted(false);
+        finished.setCompletedAt(null);
+        finished.setActive(true);
+        habit.setCurrentPhase(phase - 1);
     }
 }

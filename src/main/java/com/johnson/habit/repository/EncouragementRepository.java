@@ -13,6 +13,8 @@ public interface EncouragementRepository extends JpaRepository<Encouragement, UU
 
     Optional<Encouragement> findByCheckInIdAndSenderUsername(UUID checkInId, String username);
 
+    void deleteAllByCheckInId(UUID checkInId);
+
     @Modifying
     @Query("DELETE FROM Encouragement e WHERE e.checkIn.id IN (SELECT c.id FROM CheckIn c WHERE c.habit.habitId = :habitId)")
     void deleteAllForHabit(@Param("habitId") UUID habitId);

@@ -28,6 +28,7 @@ public class WeeklyReviewService {
     private final ProductEventRepository events;
     private final GroupMemberRepository memberships;
     private final EventLog eventLog;
+    private final LiveEventService liveEvents;
 
     /** The week worth looking back on: on Sunday the one that's ending, otherwise the last full one. */
     public static LocalDate reviewWeek(LocalDate today) {
@@ -56,7 +57,9 @@ public class WeeklyReviewService {
         reflection.setSquadFeeling(request.getSquadFeeling());
         reflection.setCompletedAt(Instant.now());
         reflections.saveAndFlush(reflection);
-        return SuccessResponse.ok("Saved", build(username, week, today, zone));
+        WeeklyReviewDTO review = build(username, week, today, zone);
+        if (week.equals(reviewWeek(today)) && review.getTotal().getPlanned() > 0) liveEvents.reflected(user, today);
+        return SuccessResponse.ok("Saved", review);
     }
 
     /** The focus the user chose for this week, when they looked back on the last one. */
@@ -93,7 +96,7 @@ public class WeeklyReviewService {
         List<HabitWeek> perHabit = new ArrayList<>();
         Map<MissReason, Integer> reasons = new EnumMap<>(MissReason.class);
         List<Adjustment> adjustments = new ArrayList<>();
-        Set<UUID> planEdits = events.findAllByUserIdAndTypeAndCreatedAtBetween(user.getId(), EventType.HABIT_PLAN_UPDATED,
+        Set<UUID> planEdits = events.findAllByUserIdAndTypeAndCreatedAtBetween(user.getId(), EventType.HABIT_PLAN_UPDATED.name(),
                         week.atStartOfDay(zone).toInstant(), weekEnd.plusDays(1).atStartOfDay(zone).toInstant())
                 .stream().map(ProductEvent::getSubjectId).collect(Collectors.toSet());
 

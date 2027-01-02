@@ -6,11 +6,18 @@ import com.johnson.habit.dto.habit.CheckInRequest;
 import com.johnson.habit.dto.habit.HabitPlanRequest;
 import com.johnson.habit.dto.habit.RescheduleRequest;
 import com.johnson.habit.dto.habit.SkipRequest;
+import com.johnson.habit.dto.reward.AchievementDTO;
+import com.johnson.habit.dto.reward.ChallengeDTO;
+import com.johnson.habit.dto.reward.RewardDTO;
 import com.johnson.habit.entity.Habit;
 import com.johnson.habit.entity.Milestone;
+import com.johnson.habit.entity.UserBadge;
+import com.johnson.habit.entity.enums.Achievement;
 import com.johnson.habit.entity.enums.MissReason;
+import com.johnson.habit.repository.UserBadgeRepository;
 import com.johnson.habit.repository.UserRepository;
 import com.johnson.habit.response.exception.ApiException;
+import com.johnson.habit.service.AchievementCatchUp;
 import com.johnson.habit.service.HabitService;
 import com.sun.net.httpserver.HttpServer;
 import jakarta.servlet.http.Cookie;
@@ -34,6 +41,7 @@ import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.stream.Collectors;
 
 import static org.hamcrest.Matchers.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -54,6 +62,8 @@ class HabitApiTests {
     @Autowired ObjectMapper json;
     @Autowired HabitService habits;
     @Autowired UserRepository users;
+    @Autowired UserBadgeRepository badges;
+    @Autowired AchievementCatchUp catchUp;
 
     private String ada;     // access tokens
     private String ben;
@@ -153,7 +163,9 @@ class HabitApiTests {
         checkIn(ada, id).andExpect(status().isConflict());
         call(ada, get("/api/v1/user/profile"), null)
                 .andExpect(jsonPath("$.data.xp").value(10))
-                .andExpect(jsonPath("$.data.totalPoints").value(5));
+                .andExpect(jsonPath("$.data.level").value(1))
+                .andExpect(jsonPath("$.data.xpIntoLevel").value(10))
+                .andExpect(jsonPath("$.data.totalPoints").doesNotExist());
         call(ada, get(HABIT + "/stats"), null)
                 .andExpect(jsonPath("$.data.plannedToday").value(1))
                 .andExpect(jsonPath("$.data.checkedInToday").value(1));
@@ -188,10 +200,186 @@ class HabitApiTests {
         // Upgrading adds only the difference, so the day is worth the same as any full session.
         checkIn(ada, id).andExpect(status().isOk()).andExpect(jsonPath("$.data.completedToday").value(true))
                 .andExpect(jsonPath("$.data.last7Days.minimum").value(0));
-        call(ada, get("/api/v1/user/profile"), null).andExpect(jsonPath("$.data.xp").value(10))
-                .andExpect(jsonPath("$.data.totalPoints").value(5));
+        call(ada, get("/api/v1/user/profile"), null).andExpect(jsonPath("$.data.xp").value(10));
         call(ada, post(HABIT + "/check-in"), small).andExpect(status().isConflict());
-        assertEquals(1, users.findByUsername(adaName).getCheckins());
+    }
+
+    @Test
+    void aCheckInThatWaitedForAConnectionOnlyCountsOnItsOwnDay() throws Exception {
+        String id = create(ada, "Read", "");
+        LocalDate today = habits.getActiveHabits(adaName, LocalDate.now()).getData().getFirst().getStartDate();
+        String body = "{\"habitId\":\"" + id + "\",\"date\":\"%s\"}";
+
+        call(ada, post(HABIT + "/check-in"), body.formatted(today.minusDays(1))).andExpect(status().isBadRequest());
+        call(ada, post(HABIT + "/check-in"), body.formatted(today.plusDays(1))).andExpect(status().isBadRequest());
+        assertEquals(0, users.findByUsername(adaName).getXp());
+
+        call(ada, post(HABIT + "/check-in"), body.formatted(today)).andExpect(status().isOk());
+        // Sent again because the first answer got lost: refused, and counted once.
+        call(ada, post(HABIT + "/check-in"), body.formatted(today)).andExpect(status().isConflict());
+        assertEquals(10, users.findByUsername(adaName).getXp());
+    }
+
+    // ---- the introduction
+
+    @Test
+    void theIntroductionIsRememberedPerAccount() throws Exception {
+        String profile = "/api/v1/user/profile";
+        call(ada, get(profile), null).andExpect(jsonPath("$.data.welcomeSeen").value(false))
+                .andExpect(jsonPath("$.data.tourSeen").value(false));
+
+        call(ada, put("/api/v1/user/guide"), "{\"done\":\"WELCOME\"}").andExpect(status().isOk());
+        call(ada, get(profile), null).andExpect(jsonPath("$.data.welcomeSeen").value(true))
+                .andExpect(jsonPath("$.data.tourSeen").value(false));
+        call(ada, put("/api/v1/user/guide"), "{\"done\":\"TOUR\"}").andExpect(status().isOk());
+        call(ada, put("/api/v1/user/guide"), "{\"done\":\"TOUR\"}").andExpect(status().isOk());
+        call(ada, get(profile), null).andExpect(jsonPath("$.data.tourSeen").value(true));
+
+        call(ben, get(profile), null).andExpect(jsonPath("$.data.welcomeSeen").value(false))
+                .andExpect(jsonPath("$.data.tourSeen").value(false));
+        mvc.perform(put("/api/v1/user/guide").contentType(MediaType.APPLICATION_JSON).content("{\"done\":\"TOUR\"}"))
+                .andExpect(status().isUnauthorized());
+        call(ada, put("/api/v1/user/guide"), "{}").andExpect(status().isBadRequest());
+        call(ada, put("/api/v1/user/guide"), "{\"done\":\"NOPE\"}").andExpect(status().isBadRequest());
+    }
+
+    // ---- undoing a check-in
+
+    private org.springframework.test.web.servlet.ResultActions undo(String token, String id) throws Exception {
+        return call(token, delete(HABIT + "/" + id + "/check-in"), null);
+    }
+
+    @Test
+    void undoingACheckInTakesEverythingBackAndItCanBeDoneAgain() throws Exception {
+        String id = create(ada, "Read", "");
+        undo(ada, id).andExpect(status().isConflict()); // nothing to undo yet
+        checkIn(ada, id).andExpect(status().isOk());
+
+        undo(ben, id).andExpect(status().isNotFound());
+        mvc.perform(delete(HABIT + "/" + id + "/check-in")).andExpect(status().isUnauthorized());
+        assertEquals(10, users.findByUsername(adaName).getXp());
+
+        undo(ada, id).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.completedToday").value(false))
+                .andExpect(jsonPath("$.data.todayStatus").isEmpty())
+                .andExpect(jsonPath("$.data.streak").value(0))
+                .andExpect(jsonPath("$.data.longestStreak").value(0))
+                .andExpect(jsonPath("$.data.last7Days.planned").value(0));
+        undo(ada, id).andExpect(status().isConflict());
+        // read back separately: it is gone from the database, not only from the answer
+        call(ada, get(HABIT + "/" + id + "/progress"), null).andExpect(jsonPath("$.data.allTime.completed").value(0));
+        call(ada, get(HABIT + "/stats"), null).andExpect(jsonPath("$.data.checkedInToday").value(0))
+                .andExpect(jsonPath("$.data.last7Days.completed").value(0));
+        call(ada, get(HABIT + "/weekly-review").param("week",
+                LocalDate.now().with(java.time.temporal.TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).toString()), null)
+                .andExpect(jsonPath("$.data.total.completed").value(0));
+        call(ada, get("/api/v1/user/profile"), null).andExpect(jsonPath("$.data.xp").value(0));
+
+        checkIn(ada, id).andExpect(status().isOk()).andExpect(jsonPath("$.data.streak").value(1));
+        assertEquals(10, users.findByUsername(adaName).getXp());
+    }
+
+    @Test
+    void undoingGoesBackToWhatTheCheckInReplaced() throws Exception {
+        String id = create(ada, "Read", ",\"minimumAction\":\"read one page\"");
+        call(ada, post(HABIT + "/check-in"), "{\"habitId\":\"" + id + "\",\"minimum\":true}").andExpect(status().isOk());
+        checkIn(ada, id).andExpect(status().isOk());
+        undo(ada, id).andExpect(jsonPath("$.data.todayStatus").value("MINIMUM"));
+        assertEquals(5, users.findByUsername(adaName).getXp());
+        undo(ada, id).andExpect(jsonPath("$.data.todayStatus").isEmpty());
+        assertEquals(0, users.findByUsername(adaName).getXp());
+
+        call(ada, post(HABIT + "/" + id + "/skip"), "{\"date\":\"" + LocalDate.now() + "\",\"reason\":\"NO_TIME\"}").andExpect(status().isOk());
+        undo(ada, id).andExpect(status().isConflict()); // a skip isn't a check-in
+        checkIn(ada, id).andExpect(status().isOk());
+        undo(ada, id).andExpect(jsonPath("$.data.todayStatus").value("SKIPPED"));
+    }
+
+    @Test
+    void undoingTwiceAtOnceTakesTheXpBackOnce() throws Exception {
+        String other = create(ada, "Walk", "");
+        String id = create(ada, "Read", "");
+        checkIn(ada, other).andExpect(status().isOk());
+        checkIn(ada, id).andExpect(status().isOk());
+        try (ExecutorService pool = Executors.newFixedThreadPool(4)) {
+            List<Integer> results = new ArrayList<>();
+            for (Future<Integer> f : pool.invokeAll(Collections.<Callable<Integer>>nCopies(4,
+                    () -> undo(ada, id).andReturn().getResponse().getStatus()))) results.add(f.get());
+            assertEquals(1, Collections.frequency(results, 200), results.toString());
+            assertEquals(3, Collections.frequency(results, 409), results.toString());
+        }
+        assertEquals(10, users.findByUsername(adaName).getXp());
+    }
+
+    @Test
+    void undoingRestoresTheStreakTheBestRunAndTheStage() {
+        Habit drafted = new Habit();
+        drafted.setTitle("Read");
+        for (int phase = 1; phase <= 2; phase++) {
+            Milestone stage = new Milestone();
+            stage.setHabit(drafted);
+            stage.setPhase(phase);
+            stage.setTitle("Stage " + phase);
+            stage.setStartDay(phase * 2 - 1);
+            stage.setEndDay(phase * 2);
+            drafted.getMilestones().add(stage);
+        }
+        UUID id = habits.saveGeneratedHabit(adaName, drafted, null, MON).getHabitId();
+        habits.checkInToHabit(adaName, checkInRequest(id), MON);
+        HabitDTO done = habits.checkInToHabit(adaName, checkInRequest(id), MON.plusDays(1)).getData();
+        assertEquals("Stage 2", done.getMilestoneTitle());
+        assertEquals(2, done.getLongestStreak());
+
+        HabitDTO undone = habits.undoCheckIn(adaName, id, MON.plusDays(1)).getData();
+        assertEquals("Stage 1", undone.getMilestoneTitle());
+        assertEquals(1, undone.getStreak());
+        assertEquals(1, undone.getLongestStreak());
+        assertEquals("Stage 2", habits.checkInToHabit(adaName, checkInRequest(id), MON.plusDays(1)).getData().getMilestoneTitle());
+        // Yesterday's session is no longer an accident of a moment ago.
+        assertThrows(ApiException.class, () -> habits.undoCheckIn(adaName, id, MON.plusDays(2)));
+    }
+
+    @Test
+    void undoingWithdrawsWhatWasAnnouncedBecauseOfIt() throws Exception {
+        String adasHabit = create(ada, "Study", "");
+        String bensHabit = create(ben, "Run", "");
+        JsonNode squad = data(call(ada, post(GROUP + "/join"), join(adasHabit, "INVITE", null))).get(0);
+        String path = GROUP + "/" + squad.get("id").asString();
+        call(ben, post(GROUP + "/join"), join(bensHabit, "CODE", squad.get("inviteCode").asString())).andExpect(status().isOk());
+        call(ada, put(path + "/goal"), "{\"target\":1}").andExpect(status().isOk());
+        call(ada, put("/api/v1/notifications/preferences"), preferences(true)).andExpect(status().isOk());
+        checkIn(ada, adasHabit).andExpect(status().isOk());
+        String activity = data(call(ben, get(GROUP + "/mine"), null)).get(0).get("activity").get(0).get("id").asString();
+        call(ben, put(path + "/cheer"), "{\"activityId\":\"" + activity + "\",\"cheer\":\"PROUD\"}").andExpect(status().isOk());
+        call(ada, get("/api/v1/notifications"), null).andExpect(jsonPath("$.data.items", hasSize(2)));
+
+        undo(ada, adasHabit).andExpect(status().isOk());
+        call(ada, get("/api/v1/notifications"), null).andExpect(jsonPath("$.data.items", empty()));
+        call(ben, get(GROUP + "/mine"), null).andExpect(jsonPath("$.data[0].activity", empty()))
+                .andExpect(jsonPath("$.data[0].weeklyDone").value(0));
+
+        // News that was already read stays, and isn't sent a second time.
+        checkIn(ada, adasHabit).andExpect(status().isOk());
+        call(ada, put("/api/v1/notifications/read"), null).andExpect(status().isOk());
+        undo(ada, adasHabit).andExpect(status().isOk());
+        checkIn(ada, adasHabit).andExpect(status().isOk());
+        call(ada, get("/api/v1/notifications"), null).andExpect(jsonPath("$.data.items", hasSize(1)))
+                .andExpect(jsonPath("$.data.unread").value(0));
+    }
+
+    @Test
+    void daysOutsideTheHabitsLifeAreNamedInItsHistory() throws Exception {
+        String id = create(ada, "Read", "");
+        LocalDate monday = LocalDate.now().with(java.time.temporal.TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
+        call(ada, get(HABIT + "/" + id + "/progress"), null)
+                .andExpect(jsonPath("$.data.days[0].date").value(monday.minusWeeks(4).toString()))
+                .andExpect(jsonPath("$.data.days[0].state").value("NOT_STARTED"))
+                .andExpect(jsonPath("$.data.days[27].state").value("NOT_STARTED"))
+                .andExpect(jsonPath("$.data.habit.missedDate").isEmpty())
+                .andExpect(jsonPath("$.data.last30Days.planned").value(0));
+        call(ada, put(HABIT + "/" + id + "/archive"), null).andExpect(status().isOk());
+        call(ada, get(HABIT + "/" + id + "/progress"), null)
+                .andExpect(jsonPath("$.data.days[34].state").value("STOPPED"));
     }
 
     @Test
@@ -216,7 +404,7 @@ class HabitApiTests {
     }
 
     @Test
-    void deletingErasesTheHabitItsHistoryAndReactionsButNotThePoints() throws Exception {
+    void deletingErasesTheHabitItsHistoryAndReactionsButNotTheXp() throws Exception {
         String id = create(ada, "Read", "");
         String bens = create(ben, "Run", "");
         JsonNode squad = data(call(ada, post(GROUP + "/join"), join(id, "INVITE", null))).get(0);
@@ -230,7 +418,7 @@ class HabitApiTests {
         call(ada, delete(HABIT + "/" + id), null).andExpect(status().isOk());
         call(ada, get(HABIT + "/get-habit/" + id), null).andExpect(status().isNotFound());
         call(ada, get(GROUP + "/mine"), null).andExpect(jsonPath("$.data", empty()));
-        call(ada, get("/api/v1/user/profile"), null).andExpect(jsonPath("$.data.totalPoints").value(5));
+        call(ada, get("/api/v1/user/profile"), null).andExpect(jsonPath("$.data.xp").value(10));
     }
 
     @Test
@@ -385,6 +573,32 @@ class HabitApiTests {
         mvc.perform(post("/auth/signup").contentType(MediaType.APPLICATION_JSON).content(signUpBody(adaName, "Eve")))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.accessToken").doesNotExist());
+    }
+
+    @Test
+    void onlyAdultsCanSignUp() throws Exception {
+        LocalDate today = LocalDate.now();
+        Map<String, String> refused = new LinkedHashMap<>();
+        refused.put(today.plusDays(1).toString(), "future");
+        refused.put(today.toString(), "at least 18");
+        refused.put(today.minusYears(18).plusDays(1).toString(), "at least 18");
+        refused.put("2001-02-29", "doesn't exist");
+        refused.put("soon", "doesn't exist");
+        refused.put("", "Enter your date of birth");
+        for (Map.Entry<String, String> date : refused.entrySet()) {
+            String name = "kid" + UUID.randomUUID();
+            mvc.perform(post("/auth/signup").contentType(MediaType.APPLICATION_JSON)
+                            .content(signUpBody(name, "Kid").replace("2000-01-01", date.getKey())))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.message", containsString(date.getValue())))
+                    .andExpect(jsonPath("$.accessToken").doesNotExist());
+            assertNull(users.findByUsername(name));
+        }
+        String grownUp = "grown" + UUID.randomUUID();
+        mvc.perform(post("/auth/signup").contentType(MediaType.APPLICATION_JSON)
+                        .content(signUpBody(grownUp, "Gwen").replace("2000-01-01", today.minusYears(18).toString())))
+                .andExpect(status().isOk());
+        assertEquals(18, users.findByUsername(grownUp).getAge());
     }
 
     @Test
@@ -561,6 +775,154 @@ class HabitApiTests {
     void clientsCanOnlyRecordTheEventsThatAreTheirs() throws Exception {
         call(ada, post("/api/v1/user/events"), "{\"type\":\"RECOVERY_STARTED\"}").andExpect(status().isOk());
         call(ada, post("/api/v1/user/events"), "{\"type\":\"HABIT_CHECKED_IN\"}").andExpect(status().isBadRequest());
+        call(ada, post("/api/v1/user/events"), "{\"type\":\"ONBOARDING_STARTED\"}").andExpect(status().isOk());
+        call(ada, post("/api/v1/user/events"), "{\"type\":\"LIVE_EVENT_COMPLETED\"}").andExpect(status().isBadRequest());
+    }
+
+    // ---- levels, achievements and the weekly challenge
+
+    @Test
+    void aCheckInSaysWhatItBroughtAndUndoingTakesItBack() throws Exception {
+        String id = create(ada, "Read", "");
+        String achievements = "/api/v1/user/achievements";
+        call(ada, get(achievements), null).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].id").value("FIRST_STEP"))
+                .andExpect(jsonPath("$.data[*].earnedOn", everyItem(nullValue())));
+
+        // XP and achievements sent by the client are ignored.
+        call(ada, post(HABIT + "/check-in"), "{\"habitId\":\"" + id + "\",\"xp\":5000,\"reward\":{\"xp\":5000}}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.reward.xp").value(10))
+                .andExpect(jsonPath("$.data.reward.newLevel").isEmpty())
+                .andExpect(jsonPath("$.data.reward.achievements", hasSize(1)))
+                .andExpect(jsonPath("$.data.reward.achievements[0].id").value("FIRST_STEP"));
+        call(ada, get(achievements), null).andExpect(jsonPath("$.data[0].earnedOn").isNotEmpty())
+                .andExpect(jsonPath("$.data[1].earnedOn").isEmpty())
+                .andExpect(jsonPath("$.data[1].done").value(1)).andExpect(jsonPath("$.data[1].goal").value(3));
+        call(ben, get(achievements), null).andExpect(jsonPath("$.data[0].earnedOn").isEmpty());
+        call(ada, get(HABIT + "/my-active-habit"), null).andExpect(jsonPath("$.data[0].reward").isEmpty());
+        mvc.perform(get(achievements)).andExpect(status().isUnauthorized());
+
+        undo(ada, id).andExpect(status().isOk());
+        call(ada, get(achievements), null).andExpect(jsonPath("$.data[0].earnedOn").isEmpty());
+    }
+
+    @Test
+    void undoingOneOfTwoCheckInsKeepsWhatTheOtherStillEarns() throws Exception {
+        String read = create(ada, "Read", "");
+        String walk = create(ada, "Walk", "");
+        checkIn(ada, read).andExpect(jsonPath("$.data.reward.achievements", hasSize(1)));
+        checkIn(ada, walk).andExpect(jsonPath("$.data.reward.achievements", empty()));
+        undo(ada, read).andExpect(status().isOk());
+        call(ada, get("/api/v1/user/achievements"), null).andExpect(jsonPath("$.data[0].earnedOn").isNotEmpty());
+        undo(ada, walk).andExpect(status().isOk());
+        call(ada, get("/api/v1/user/achievements"), null).andExpect(jsonPath("$.data[0].earnedOn").isEmpty());
+    }
+
+    @Test
+    void simultaneousCheckInsOnDifferentHabitsEarnAnAchievementOnce() throws Exception {
+        List<String> ids = new ArrayList<>();
+        for (int i = 0; i < 4; i++) ids.add(create(ada, "Habit " + i, ""));
+        int announced = 0;
+        try (ExecutorService pool = Executors.newFixedThreadPool(4)) {
+            List<Callable<JsonNode>> taps = ids.stream().map(id -> (Callable<JsonNode>) () -> data(checkIn(ada, id))).toList();
+            for (Future<JsonNode> f : pool.invokeAll(taps)) announced += f.get().get("reward").get("achievements").size();
+        }
+        assertEquals(1, announced);
+        assertEquals(1, badges.findAllByUserUsername(adaName).size());
+        assertEquals(40, users.findByUsername(adaName).getXp());
+    }
+
+    @Test
+    void reachingALevelIsSaidOnceAndAchievementsOutliveTheHabit() {
+        UUID id = habits.createHabit(adaName, everyDay("Read"), MON).getData().getHabitId();
+        RewardDTO reward = null;
+        for (int day = 0; day < 10; day++) {
+            if (reward != null) assertNull(reward.getNewLevel());
+            reward = habits.checkInToHabit(adaName, checkInRequest(id), MON.plusDays(day)).getData().getReward();
+        }
+        assertEquals(2, reward.getNewLevel());
+        assertEquals("Finding your feet", reward.getNewLevelName());
+        assertEquals(List.of("SHOWING_UP"), reward.getAchievements().stream().map(AchievementDTO::getId).toList());
+
+        LocalDate tenth = MON.plusDays(9);
+        habits.undoCheckIn(adaName, id, tenth);
+        assertEquals(90, users.findByUsername(adaName).getXp());
+        assertFalse(earned().contains(Achievement.SHOWING_UP));
+        assertTrue(earned().contains(Achievement.FULL_WEEK)); // from the week before
+        assertEquals(2, habits.checkInToHabit(adaName, checkInRequest(id), tenth).getData().getReward().getNewLevel());
+
+        Set<Achievement> before = earned();
+        habits.deleteHabit(adaName, id, LocalDate.now());
+        assertEquals(before, earned());
+        // A new first session isn't a first step any more, and undoing it doesn't take the old one away.
+        UUID next = habits.createHabit(adaName, everyDay("Walk"), tenth.plusDays(1)).getData().getHabitId();
+        assertTrue(habits.checkInToHabit(adaName, checkInRequest(next), tenth.plusDays(1)).getData().getReward().getAchievements().isEmpty());
+        habits.undoCheckIn(adaName, next, tenth.plusDays(1));
+        assertEquals(before, earned());
+    }
+
+    @Test
+    void aFinishedChallengeStaysFinishedUnlessItsLastSessionIsUndone() {
+        UUID id = habits.createHabit(adaName, everyDay("Read"), MON).getData().getHabitId();
+        assertEquals(5, challenge(MON).getTarget());
+        for (int day = 0; day < 4; day++) {
+            assertFalse(habits.checkInToHabit(adaName, checkInRequest(id), MON.plusDays(day)).getData().getReward().isChallengeCompleted());
+        }
+        LocalDate friday = MON.plusDays(4);
+        assertTrue(habits.checkInToHabit(adaName, checkInRequest(id), friday).getData().getReward().isChallengeCompleted());
+        assertTrue(challenge(friday).isCompleted());
+
+        habits.undoCheckIn(adaName, id, friday);
+        assertFalse(challenge(friday).isCompleted());
+        assertEquals(4, challenge(friday).getDone());
+        assertTrue(habits.checkInToHabit(adaName, checkInRequest(id), friday).getData().getReward().isChallengeCompleted());
+
+        // More sessions, a break or a new habit don't ask again or move the target.
+        LocalDate saturday = friday.plusDays(1);
+        assertFalse(habits.checkInToHabit(adaName, checkInRequest(id), saturday).getData().getReward().isChallengeCompleted());
+        habits.createHabit(adaName, everyDay("Walk"), saturday);
+        habits.pause(adaName, id, saturday.plusDays(1));
+        assertTrue(challenge(saturday.plusDays(1)).isCompleted());
+        assertEquals(5, challenge(saturday.plusDays(1)).getTarget());
+
+        // Monday starts a new one.
+        habits.resume(adaName, id, MON.plusDays(7));
+        assertFalse(challenge(MON.plusDays(7)).isCompleted());
+        assertEquals(0, challenge(MON.plusDays(7)).getDone());
+    }
+
+    @Test
+    void earlierProgressIsSavedOnceAndNotAnnouncedAsNews() {
+        UUID id = habits.createHabit(adaName, everyDay("Read"), MON).getData().getHabitId();
+        for (int day = 0; day < 3; day++) habits.checkInToHabit(adaName, checkInRequest(id), MON.plusDays(day));
+        badges.deleteAll(badges.findAllByUserUsername(adaName)); // as if achievements didn't exist yet
+        RewardDTO reward = habits.checkInToHabit(adaName, checkInRequest(id), MON.plusDays(3)).getData().getReward();
+        assertTrue(reward.getAchievements().isEmpty());
+        assertEquals(Set.of(Achievement.FIRST_STEP, Achievement.FINDING_YOUR_RHYTHM), earned());
+
+        badges.deleteAll(badges.findAllByUserUsername(adaName));
+        assertTrue(badges.findUsernamesWithProgressButNoBadge().contains(adaName));
+        catchUp.run();
+        catchUp.run();
+        assertEquals(2, badges.findAllByUserUsername(adaName).size());
+        assertEquals(MON, badges.findAllByUserUsername(adaName).stream()
+                .filter(b -> b.getAchievement() == Achievement.FIRST_STEP).findFirst().orElseThrow().getEarnedOn());
+    }
+
+    private Set<Achievement> earned() {
+        return badges.findAllByUserUsername(adaName).stream().map(UserBadge::getAchievement).collect(Collectors.toSet());
+    }
+
+    private ChallengeDTO challenge(LocalDate today) {
+        return habits.getDashboardStats(adaName, today).getData().getChallenge();
+    }
+
+    private static HabitPlanRequest everyDay(String title) {
+        HabitPlanRequest plan = new HabitPlanRequest();
+        plan.setTitle(title);
+        plan.setScheduledDays(EnumSet.allOf(DayOfWeek.class));
+        return plan;
     }
 
     // ---- helpers

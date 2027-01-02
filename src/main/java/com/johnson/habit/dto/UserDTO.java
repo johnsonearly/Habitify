@@ -17,5 +17,7 @@ public class UserDTO {
     private String  dateOfBirth;
     private Gender gender;
     private String avatarUrl;
+    /** They ticked the box for emails about achievements and their squad, which starts out empty. Left out means no. */
+    private boolean emailUpdates;
 
 }

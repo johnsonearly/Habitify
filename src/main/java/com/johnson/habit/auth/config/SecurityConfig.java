@@ -3,6 +3,7 @@ package com.johnson.habit.auth.config;
 import com.johnson.habit.auth.google.GoogleSignIn;
 import com.johnson.habit.auth.util.ClientDate;
 import com.johnson.habit.auth.util.JwtFilter;
+import com.johnson.habit.service.Admins;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.factory.ObjectProvider;
@@ -10,6 +11,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
+import org.springframework.security.authorization.AuthorizationDecision;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
@@ -35,7 +37,8 @@ public class SecurityConfig {
             JwtFilter jwtFilter,
             GoogleSignIn googleSignIn,
             ObjectProvider<ClientRegistrationRepository> registrations,
-            CorsConfigurationSource corsConfigurationSource
+            CorsConfigurationSource corsConfigurationSource,
+            Admins admins
     ) throws Exception {
 
         http
@@ -75,6 +78,18 @@ public class SecurityConfig {
 
                         // Uptime checks
                         .requestMatchers("/ping").permitAll()
+
+                        // What is going on right now, for people without an account. Nothing personal.
+                        .requestMatchers(HttpMethod.GET, "/api/v1/events/open").permitAll()
+                        // Adds one to a number
+                        .requestMatchers(HttpMethod.POST, "/api/v1/events/open/*/visits").permitAll()
+
+                        // From a link in an email, or from the provider. Each asks for a token or a signature of its own.
+                        .requestMatchers("/api/v1/email/open/**").permitAll()
+
+                        // Asked again on every request, so taking someone off the list works right away
+                        .requestMatchers("/api/v1/admin/**").access((who, request) ->
+                                new AuthorizationDecision(who.get() != null && who.get().isAuthenticated() && admins.isAdmin(who.get().getName())))
 
                         // Authentication endpoints
                         .requestMatchers(

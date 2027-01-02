@@ -36,6 +36,14 @@ public class CheckIn {
     private MissReason reason;
     private LocalDate rescheduledTo;
 
+    // What checking in replaced, so that undoing it puts things back exactly.
+    @Enumerated(EnumType.STRING)
+    private CheckInStatus previousStatus;   // null when nothing was recorded for the day
+    @Enumerated(EnumType.STRING)
+    private MissReason previousReason;
+    private LocalDate previousRescheduledTo;
+    private Integer longestStreakBefore;    // null for check-ins from before undo existed
+
     public CheckInStatus getStatus() {
         return status == null ? CheckInStatus.COMPLETED : status;
     }

@@ -9,7 +9,9 @@ import java.time.LocalDate;
 @AllArgsConstructor
 public class DayDTO {
     public enum State {
-        REST,           // nothing planned
+        NOT_STARTED,    // before the habit existed
+        STOPPED,        // from the day it was stopped
+        REST,           // active, but nothing planned
         UPCOMING,       // planned, today or later, nothing recorded yet
         PAUSED,         // inside a break
         COMPLETED,

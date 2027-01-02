@@ -20,10 +20,9 @@ public class ProductEvent {
     @Column(name = "user_id", nullable = false)
     private UUID userId;
 
-    /** Text without a fixed list, so adding an event never needs a migration. */
-    @Convert(converter = EventTypeConverter.class)
+    /** An EventType, kept as plain text: for an enum, Hibernate would fix the list of allowed values in the database. */
     @Column(nullable = false, length = 40)
-    private EventType type;
+    private String type;
 
     /** The habit or squad it was about, if any. */
     private UUID subjectId;
@@ -31,16 +30,11 @@ public class ProductEvent {
     @Column(name = "created_at", nullable = false)
     private Instant createdAt = Instant.now();
 
-    @Converter
-    public static class EventTypeConverter implements AttributeConverter<EventType, String> {
-        @Override
-        public String convertToDatabaseColumn(EventType type) {
-            return type == null ? null : type.name();
-        }
+    public EventType getType() {
+        return EventType.valueOf(type);
+    }
 
-        @Override
-        public EventType convertToEntityAttribute(String value) {
-            return value == null ? null : EventType.valueOf(value);
-        }
+    public void setType(EventType type) {
+        this.type = type.name();
     }
 }

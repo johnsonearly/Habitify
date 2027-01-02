@@ -125,6 +125,18 @@ class GoogleSignInTests {
                 .andReturn().getResponse().getContentAsString()).get("accessToken").asString();
     }
 
+    private MockHttpServletResponse finishSignUp(MockHttpServletResponse fromGoogle, String dateOfBirth) throws Exception {
+        return mvc.perform(post("/auth/google/sign-up").cookie(fromGoogle.getCookie("googleSignUp"))
+                .contentType(MediaType.APPLICATION_JSON).content("{\"dateOfBirth\":\"" + dateOfBirth + "\"}")).andReturn().getResponse();
+    }
+
+    /** A new person all the way through: Google, then their date of birth. */
+    private MockHttpServletResponse newAccount() throws Exception {
+        MockHttpServletResponse response = finishSignUp(google(person()), "2000-01-01");
+        assertEquals(200, response.getStatus());
+        return response;
+    }
+
     private String signUp(String username) throws Exception {
         return json.readTree(mvc.perform(post("/auth/signup").contentType(MediaType.APPLICATION_JSON).content("""
                 {"username":"%s","password":"pw","email":"%s","firstName":"Ada","lastName":"Stone","dateOfBirth":"2000-01-01","gender":"FEMALE"}
@@ -139,8 +151,10 @@ class GoogleSignInTests {
 
     @Test
     void aNewPersonGetsAnAccountAndComesBackToTheSameOne() throws Exception {
-        MockHttpServletResponse first = google(person());
-        assertResult("new", first);
+        MockHttpServletResponse fromGoogle = google(person());
+        assertResult("new", fromGoogle);
+        MockHttpServletResponse first = finishSignUp(fromGoogle, "2000-01-01");
+        assertEquals(0, first.getCookie("googleSignUp").getMaxAge());
         mvc.perform(get("/api/v1/user/profile").header("Authorization", "Bearer " + accessToken(first)))
                 .andExpect(jsonPath("$.data.name").value("Ada Stone"))
                 .andExpect(jsonPath("$.data.googleConnected").value(true));
@@ -155,8 +169,37 @@ class GoogleSignInTests {
     }
 
     @Test
+    void aNewPersonHasNoAccountUntilTheyConfirmTheyAreAnAdult() throws Exception {
+        MockHttpServletResponse fromGoogle = google(person());
+        assertNull(fromGoogle.getCookie("refreshToken"));
+        assertNull(users.findByGoogleId("g" + id));
+        Cookie waiting = fromGoogle.getCookie("googleSignUp");
+        assertTrue(waiting.isHttpOnly() && waiting.getSecure());
+        // It isn't a way in by itself.
+        mvc.perform(get("/api/v1/user/profile").header("Authorization", "Bearer " + waiting.getValue())).andExpect(status().isUnauthorized());
+
+        MockHttpServletResponse tooYoung = finishSignUp(fromGoogle, java.time.LocalDate.now().minusYears(18).plusDays(1).toString());
+        assertEquals(400, tooYoung.getStatus());
+        assertTrue(tooYoung.getContentAsString().contains("at least 18"));
+        assertNull(tooYoung.getCookie("refreshToken"));
+        assertNull(users.findByGoogleId("g" + id));
+
+        assertEquals(200, finishSignUp(fromGoogle, java.time.LocalDate.now().minusYears(18).toString()).getStatus());
+        assertEquals(18, users.findByGoogleId("g" + id).getAge());
+        assertEquals(409, finishSignUp(fromGoogle, "2000-01-01").getStatus()); // only once
+    }
+
+    @Test
+    void finishingASignUpNeedsGooglesAnswer() throws Exception {
+        String body = "{\"dateOfBirth\":\"2000-01-01\"}";
+        mvc.perform(post("/auth/google/sign-up").contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isBadRequest());
+        mvc.perform(post("/auth/google/sign-up").cookie(new Cookie("googleSignUp", signUp("ada" + id)))
+                .contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isBadRequest());
+    }
+
+    @Test
     void nobodyCanUseAPasswordOnAGoogleOnlyAccount() throws Exception {
-        google(person());
+        newAccount();
         String username = users.findByGoogleId("g" + id).getUsername();
         for (String password : List.of("\"\"", "\"null\"", "\"pw\"")) {
             mvc.perform(post("/auth/login").contentType(MediaType.APPLICATION_JSON)
@@ -182,7 +225,7 @@ class GoogleSignInTests {
 
     @Test
     void aGoogleAccountBelongsToOnePerson() throws Exception {
-        google(person());
+        newAccount();
         String owner = users.findByGoogleId("g" + id).getUsername();
         String other = signUp("other" + id);
         assertResult("google-in-use", google(person(), startConnecting(other)));

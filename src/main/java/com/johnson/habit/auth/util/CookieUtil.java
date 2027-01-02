@@ -7,17 +7,27 @@ import org.springframework.stereotype.Component;
 public class CookieUtil {
     public static final String REFRESH_COOKIE = "refreshToken";
     public static final String CONNECT_COOKIE = "connectGoogle";
+    public static final String SIGN_UP_COOKIE = "googleSignUp";
+    static final long SIGN_UP_SECONDS = 900;
 
     public static ResponseCookie createConnectCookie(String token) {
-        return connectCookie(token, 300);
+        return shortCookie(CONNECT_COOKIE, token, 300);
     }
 
     public static ResponseCookie clearConnectCookie() {
-        return connectCookie("", 0);
+        return shortCookie(CONNECT_COOKIE, "", 0);
     }
 
-    private static ResponseCookie connectCookie(String value, long seconds) {
-        return ResponseCookie.from(CONNECT_COOKIE, value)
+    public static ResponseCookie createSignUpCookie(String token) {
+        return shortCookie(SIGN_UP_COOKIE, token, SIGN_UP_SECONDS);
+    }
+
+    public static ResponseCookie clearSignUpCookie() {
+        return shortCookie(SIGN_UP_COOKIE, "", 0);
+    }
+
+    private static ResponseCookie shortCookie(String name, String value, long seconds) {
+        return ResponseCookie.from(name, value)
                 .httpOnly(true).secure(true).path("/").maxAge(seconds).sameSite("None").build();
     }
 

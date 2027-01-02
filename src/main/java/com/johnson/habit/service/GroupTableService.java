@@ -29,6 +29,8 @@ public interface GroupTableService {
     SuccessResponse<List<SquadDTO>> report(String username, UUID groupId, UUID memberId, ReportRequest request, LocalDate today);
     /** Called after a full session, in case it completes the squad's weekly goal. */
     void sessionCompleted(Habit habit, LocalDate today);
+    /** Called after a full session is taken back, in case the weekly goal is no longer reached. */
+    void sessionUndone(Habit habit, LocalDate today);
     void leave(String username, UUID groupId);
     /** Keeps the name the squad sees in step with the habit's own title. */
     void renameSharedHabit(Habit habit);

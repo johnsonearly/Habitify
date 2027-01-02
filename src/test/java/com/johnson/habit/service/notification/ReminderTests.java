@@ -81,7 +81,7 @@ class ReminderTests {
         dto.setGender(Gender.FEMALE);
         dto.setFirstName("Rae");
         dto.setLastName("Test");
-        users.createUser(dto);
+        users.createUser(dto, java.time.LocalDate.now());
         answers.clear();
         received.clear();
     }

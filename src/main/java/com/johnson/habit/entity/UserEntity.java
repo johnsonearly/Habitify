@@ -7,6 +7,7 @@ import lombok.Data;
 import lombok.EqualsAndHashCode;
 import lombok.ToString;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
@@ -24,13 +25,12 @@ public class UserEntity {
     @Enumerated(EnumType.STRING)
     private Gender gender;
     private String avatarUrl;
-    private int totalPoints;
-    private int level = totalPoints / 300;
     @OneToMany(cascade = CascadeType.ALL)
     @JsonIgnore
     @EqualsAndHashCode.Exclude
     @ToString.Exclude
     private List<Habit> habits;
+    /** The only stored progression value. The level comes from Progression.level. */
     private int xp;
     @JsonIgnore
     @ToString.Exclude
@@ -40,8 +40,18 @@ public class UserEntity {
     @JsonIgnore
     @ToString.Exclude
     private String googleId;
-    private int checkins;
-//    private  int activeHabits;
     private LocalDateTime createdAt = LocalDateTime.now();
+    /** When they finished or skipped the welcome. Null means they haven't seen it. */
+    @JsonIgnore
+    private LocalDateTime welcomedAt;
+    /** The same for the dashboard tour. Replaying it changes nothing. */
+    @JsonIgnore
+    private LocalDateTime touredAt;
+    /** When they showed that they read the address above: with a link we sent there, or because Google vouched for it. */
+    @JsonIgnore
+    private Instant emailVerifiedAt;
+    /** Sessions from before this don't get any further. Null while it is still the first password. */
+    @JsonIgnore
+    private Instant passwordChangedAt;
 
 }

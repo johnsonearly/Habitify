@@ -76,9 +76,13 @@ public final class HabitCalendar {
     public boolean isPlanned(LocalDate date) {
         CheckIn record = records.get(date);
         if (record != null) return record.getStatus() != CheckInStatus.RESCHEDULED;
-        if (date.isBefore(start) || (endedOn != null && !date.isBefore(endedOn))) return false;
+        if (date.isBefore(start) || hasEnded(date)) return false;
         if (isPaused(date)) return false;
         return movedTo.contains(date) || daysOn(date).contains(date.getDayOfWeek());
+    }
+
+    private boolean hasEnded(LocalDate date) {
+        return endedOn != null && !date.isBefore(endedOn);
     }
 
     public boolean isPaused(LocalDate date) {
@@ -92,6 +96,8 @@ public final class HabitCalendar {
     public DayDTO.State state(LocalDate date) {
         CheckIn record = records.get(date);
         if (record != null) return DayDTO.State.valueOf(record.getStatus().name());
+        if (date.isBefore(start)) return DayDTO.State.NOT_STARTED;
+        if (hasEnded(date)) return DayDTO.State.STOPPED;
         if (!isPlanned(date)) return isPaused(date) ? DayDTO.State.PAUSED : DayDTO.State.REST;
         return date.isBefore(today) ? DayDTO.State.NO_RECORD : DayDTO.State.UPCOMING;
     }
@@ -175,13 +181,62 @@ public final class HabitCalendar {
     /** The latest planned day before today, if it has no record. Once today is done the user is back on track. */
     public LocalDate missed() {
         DayDTO.State now = state(today);
-        if (now == DayDTO.State.COMPLETED || now == DayDTO.State.MINIMUM || isPaused(today)) return null;
+        return now == DayDTO.State.COMPLETED || now == DayDTO.State.MINIMUM ? null : missedBefore();
+    }
+
+    /** The same, whatever happened today: what a session today picks back up from. */
+    public LocalDate missedBefore() {
+        if (isPaused(today)) return null;
         for (int i = 1; i <= RECOVERY_DAYS; i++) {
             LocalDate date = today.minusDays(i);
             if (isPaused(date)) return null; // coming back from a break is a fresh start
             if (isPlanned(date)) return isOpen(date) ? date : null;
         }
         return null;
+    }
+
+    /** Sessions done, out of the ones whose time has come. */
+    public record Tally(int done, int counted) {
+        public Tally plus(Tally other) {
+            return new Tally(done + other.done, counted + other.counted);
+        }
+    }
+
+    /**
+     * What counts when people are compared with each other. Every planned session counts once:
+     * <ul>
+     * <li>The plan is the one the day began with. Changing the days, pausing or stopping works from the next day on,
+     *     so it can't undo a miss, and a session on a day that wasn't planned adds nothing.
+     * <li>A moved session counts as the one it was: done if it's done on its new day, and open until then.
+     * <li>A day without a record is open until {@code settled}, which is the first day that isn't over yet.
+     * </ul>
+     */
+    public Tally tally(LocalDate from, LocalDate to, LocalDate settled) {
+        int done = 0;
+        int counted = 0;
+        for (LocalDate date = from; !date.isAfter(to); date = date.plusDays(1)) {
+            if (!wasPlanned(date)) continue;
+            LocalDate day = date;
+            CheckIn record = records.get(day);
+            while (record != null && record.getStatus() == CheckInStatus.RESCHEDULED && record.getRescheduledTo().isAfter(day)) {
+                day = record.getRescheduledTo();
+                record = day.isAfter(to) ? null : records.get(day);
+            }
+            boolean showedUp = record != null
+                    && (record.getStatus() == CheckInStatus.COMPLETED || record.getStatus() == CheckInStatus.MINIMUM);
+            if (showedUp) done++;
+            if (record != null || day.isAfter(to) || day.isBefore(settled)) counted++;
+        }
+        return new Tally(done, counted);
+    }
+
+    /** Was it planned when the day began? */
+    private boolean wasPlanned(LocalDate date) {
+        if (date.isBefore(start) || endedOn != null && endedOn.isBefore(date)) return false;
+        if (pauses.stream().anyMatch(pause -> pause.getPausedFrom().isBefore(date)
+                && (pause.getResumedOn() == null || !date.isAfter(pause.getResumedOn())))) return false;
+        Map.Entry<LocalDate, Set<DayOfWeek>> version = date.equals(start) ? schedule.floorEntry(date) : schedule.lowerEntry(date);
+        return (version == null ? EVERY_DAY : version.getValue()).contains(date.getDayOfWeek());
     }
 
     public List<LocalDate> freeDays() {

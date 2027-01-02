@@ -17,8 +17,11 @@ import com.johnson.habit.response.exception.ApiException;
 import com.johnson.habit.response.exception.DefaultErrorException;
 import com.johnson.habit.service.GroupTableService;
 import com.johnson.habit.service.HabitCalendar;
+import com.johnson.habit.service.email.SquadGoalReached;
+import com.johnson.habit.service.email.SquadGoalUndone;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -41,6 +44,7 @@ public class GroupTableServiceImpl implements GroupTableService {
     private final MemberReportRepository reportRepository;
     private final NotificationService notifications;
     private final EventLog events;
+    private final ApplicationEventPublisher publisher;
 
     private static final int MAX_MEMBERS = 4;
     private static final int MAX_ACTIVITY = 10;
@@ -333,9 +337,24 @@ public class GroupTableServiceImpl implements GroupTableService {
         if (group == null || group.getWeeklyTarget() == null || weeklyDone(group, today) < group.getWeeklyTarget()) return;
         for (GroupMember member : group.getMembers()) {
             notifications.notify(member.getUser(), new NotificationService.Message(NotificationType.SQUAD,
-                    "goal:" + group.getId() + ":" + HabitCalendar.weekStart(today), displayName(group) + " reached its weekly goal",
+                    goalKey(group, today), displayName(group) + " reached its weekly goal",
                     group.getWeeklyTarget() + " sessions together. Nice work, everyone.", "/squad", null), Instant.now());
         }
+        publisher.publishEvent(new SquadGoalReached(group.getId(), displayName(group), group.getWeeklyTarget(), HabitCalendar.weekStart(today),
+                group.getMembers().stream().map(member -> member.getUser().getId()).toList()));
+    }
+
+    @Override
+    public void sessionUndone(Habit habit, LocalDate today) {
+        if (habit.getGroupId() == null) return;
+        GroupTable group = groupTableRepository.findById(habit.getGroupId()).orElse(null);
+        if (group == null || group.getWeeklyTarget() == null || weeklyDone(group, today) >= group.getWeeklyTarget()) return;
+        notifications.withdrawUnseen(goalKey(group, today));
+        publisher.publishEvent(new SquadGoalUndone(group.getId(), HabitCalendar.weekStart(today)));
+    }
+
+    private static String goalKey(GroupTable group, LocalDate today) {
+        return "goal:" + group.getId() + ":" + HabitCalendar.weekStart(today);
     }
 
     private int weeklyDone(GroupTable group, LocalDate today) {

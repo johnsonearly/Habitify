@@ -168,6 +168,43 @@ class HabitCalendarTest {
         assertNull(back.missed());
     }
 
+    @Test
+    void daysOutsideTheHabitsLifeAreNeitherMissedNorRestDays() {
+        Habit habit = habit(MON.plusDays(2), MONDAY, DayOfWeek.values());
+        habit.setEndedOn(MON.plusDays(5));
+        HabitCalendar calendar = new HabitCalendar(habit, MON.plusDays(6));
+        assertEquals(State.NOT_STARTED, calendar.state(MON));
+        assertEquals(State.NOT_STARTED, calendar.state(MON.plusDays(1)));
+        assertEquals(State.NO_RECORD, calendar.state(MON.plusDays(2)));
+        assertEquals(State.NO_RECORD, calendar.state(MON.plusDays(4)));
+        assertEquals(State.STOPPED, calendar.state(MON.plusDays(5)));
+        assertEquals(count(3, 0, 0), calendar.count(MON.minusWeeks(2), MON.plusDays(6)));
+    }
+
+    /** Every day the calendar shows as missed is a day the counts call missed, whatever happened to the plan. */
+    @Test
+    void theCalendarAndTheCountsAgree() {
+        Habit habit = habit(MON.plusDays(1), MONDAY, TUESDAY, WEDNESDAY, THURSDAY, FRIDAY);
+        days(habit, MON.plusDays(8), TUESDAY, THURSDAY);
+        HabitPause pause = new HabitPause();
+        pause.setPausedFrom(MON.plusDays(15));
+        pause.setResumedOn(MON.plusDays(18));
+        habit.getPauses().add(pause);
+        record(habit, MON.plusDays(1), CheckInStatus.COMPLETED);
+        record(habit, MON.plusDays(3), CheckInStatus.RESCHEDULED).setRescheduledTo(MON.plusDays(5));
+        record(habit, MON.plusDays(8), CheckInStatus.SKIPPED);
+        LocalDate to = MON.plusDays(20);
+        HabitCalendar calendar = new HabitCalendar(habit, MON.plusDays(21));
+
+        List<LocalDate> missed = calendar.days(MON.minusDays(7), to).stream()
+                .filter(day -> day.getState() == State.NO_RECORD).map(day -> day.getDate()).toList();
+        // Wed and Fri of week 1, the moved session on Saturday, Monday of week 2 under the old plan, Thursday under the
+        // new one; in week 3 Monday isn't planned any more and Tuesday to Thursday fall in the break.
+        assertEquals(List.of(MON.plusDays(2), MON.plusDays(4), MON.plusDays(5), MON.plusDays(7), MON.plusDays(10)), missed);
+        ProgressCountDTO count = calendar.count(MON.minusDays(7), to);
+        assertEquals(missed.size(), count.getPlanned() - count.getCompleted() - count.getMinimum() - count.getSkipped());
+    }
+
     private static ProgressCountDTO count(int planned, int completed, int skipped) {
         return new ProgressCountDTO(planned, completed, 0, skipped, 0);
     }

@@ -1,5 +1,6 @@
 package com.johnson.habit.auth.util;
 
+import com.johnson.habit.auth.google.GoogleAccounts.Newcomer;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.SignatureAlgorithm;
@@ -79,6 +80,27 @@ public class JwtUtil {
         Claims claims = validateToken(token);
         if (!CONNECT_PURPOSE.equals(claims.get("purpose"))) throw new IllegalArgumentException("Not a connect token");
         return claims.getSubject();
+    }
+
+    private static final String SIGN_UP_PURPOSE = "google-sign-up";
+
+    /** Who Google said this is, while we ask for their date of birth. Names no account, so it can't sign anyone in. */
+    public static String generateSignUpToken(Newcomer person) {
+        return Jwts.builder()
+                .claim("purpose", SIGN_UP_PURPOSE)
+                .claim("googleId", person.googleId())
+                .claim("email", person.email())
+                .claim("name", person.name())
+                .claim("givenName", person.givenName())
+                .setExpiration(new Date(System.currentTimeMillis() + CookieUtil.SIGN_UP_SECONDS * 1000))
+                .signWith(key, SignatureAlgorithm.HS256).compact();
+    }
+
+    public static Newcomer readSignUpToken(String token) {
+        Claims claims = validateToken(token);
+        if (!SIGN_UP_PURPOSE.equals(claims.get("purpose"))) throw new IllegalArgumentException("Not a sign-up token");
+        return new Newcomer(claims.get("googleId", String.class), claims.get("email", String.class),
+                claims.get("name", String.class), claims.get("givenName", String.class));
     }
 
     public static String generateRefreshToken(String username) {

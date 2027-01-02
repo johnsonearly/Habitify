@@ -23,6 +23,13 @@ public interface NotificationRepository extends JpaRepository<Notification, UUID
 
     void deleteAllByHabitId(UUID habitId);
 
+    void deleteAllByUserIdAndDedupeKey(UUID userId, String dedupeKey);
+
+    void deleteAllByUserIdAndDedupeKeyStartingWithAndDedupeKeyEndingWith(UUID userId, String start, String end);
+
+    /** Leaves the ones that were read or already pushed. */
+    void deleteAllByDedupeKeyAndReadAtIsNullAndPushStateIn(String dedupeKey, Collection<PushState> states);
+
     @Modifying
     @Query("UPDATE Notification n SET n.readAt = :now WHERE n.readAt IS NULL AND n.user.id = (SELECT u.id FROM UserEntity u WHERE u.username = :username)")
     void markAllRead(@Param("username") String username, @Param("now") Instant now);
