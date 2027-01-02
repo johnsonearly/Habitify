@@ -130,8 +130,21 @@ public class GroupTableServiceImpl implements GroupTableService {
         habit.setGroupId(saved.getId());
         habitRepository.save(habit);
         events.record(user.getId(), EventType.SQUAD_JOINED, saved.getId());
+        announce(saved, user);
         log.info("Habit {} assigned to group {}", habit.getHabitId(), saved.getId());
         return saved.getId().toString();
+    }
+
+    /** Whoever was first has been waiting for this. Once per person, however often they leave and come back. */
+    private void announce(GroupTable group, UserEntity newcomer) {
+        Set<UUID> hidden = blockRepository.findHiddenFrom(newcomer.getId());
+        for (GroupMember member : group.getMembers()) {
+            UserEntity user = member.getUser();
+            if (user.getId().equals(newcomer.getId()) || hidden.contains(user.getId())) continue;
+            notifications.notify(user, new NotificationService.Message(NotificationType.SQUAD,
+                    "joined:" + group.getId() + ":" + newcomer.getId(), firstName(newcomer) + " joined your squad",
+                    "Say hello with a cheer when they check in.", "/squad", null), Instant.now());
+        }
     }
 
     /** Nothing is shared unless the member said so. */

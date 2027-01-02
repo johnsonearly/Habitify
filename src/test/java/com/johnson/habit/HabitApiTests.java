@@ -649,6 +649,26 @@ class HabitApiTests {
     }
 
     @Test
+    void whoeverWasFirstHearsWhenSomeoneJoins() throws Exception {
+        String adasHabit = create(ada, "Paint", ",\"category\":\"CREATIVITY\"");
+        String bensHabit = create(ben, "Secret sketch", ",\"category\":\"CREATIVITY\"");
+        call(ada, put("/api/v1/notifications/preferences"), preferences(true)).andExpect(status().isOk());
+        JsonNode squad = data(call(ada, post(GROUP + "/join"), join(adasHabit, "MATCH", null))).get(0);
+        call(ada, get("/api/v1/notifications"), null).andExpect(jsonPath("$.data.items", empty())); // not about yourself
+
+        call(ben, post(GROUP + "/join"), join(bensHabit, "MATCH", null)).andExpect(jsonPath("$.data[0].id").value(squad.get("id").asString()));
+        call(ada, get("/api/v1/notifications"), null).andExpect(jsonPath("$.data.items", hasSize(1)))
+                .andExpect(jsonPath("$.data.items[0].title", containsString("joined your squad")))
+                .andExpect(content().string(not(containsString("Secret sketch"))));
+        call(ben, get("/api/v1/notifications"), null).andExpect(jsonPath("$.data.items", empty()));
+
+        // leaving and coming back is not news again
+        call(ben, delete(GROUP + "/" + squad.get("id").asString() + "/membership"), null);
+        call(ben, post(GROUP + "/join"), join(bensHabit, "MATCH", null)).andExpect(status().isOk());
+        call(ada, get("/api/v1/notifications"), null).andExpect(jsonPath("$.data.items", hasSize(1)));
+    }
+
+    @Test
     void squadsSeeOnlyWhatMembersShare() throws Exception {
         String adasHabit = create(ada, "Meditate", "");
         create(ada, "Something private", "");
